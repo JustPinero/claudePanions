@@ -1,0 +1,8 @@
+{
+  "name": "claudepanions",
+  "version": "0.1.0",
+  "description": "A small companion that lives in your Claude Code status line, crawls while Claude works, and comments on the turn.",
+  "author": {
+    "name": "JustPinero"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "claudepanions",
+  "owner": {
+    "name": "JustPinero"
+  },
+  "plugins": [
+    {
+      "name": "claudepanions",
+      "source": "./"
+    }
+  ]
+}
