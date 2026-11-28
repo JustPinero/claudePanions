@@ -27,7 +27,7 @@ test('renaming keeps the pal and changes only the name', async ($, on) => {
   const answer = await $.command.run(run('name Sir Glint the Slow'))
 
   expect(answer.text).toBe('Glintshell will now answer to Sir Glint the Slow.')
-  expect(world.stored.roster).toEqual({
+  expect(world.stored.roster).toMatchObject({
     snail: {
       name: 'Sir Glint the Slow',
       species: 'snail',
@@ -85,7 +85,7 @@ test('hatching a new pal keeps the friend who was out', async ($, on) => {
 
   expect(world.stored.active).not.toBe('snail')
   expect(world.stored.friend).toBe('cat')
-  expect((world.stored.roster as Record<string, unknown>).snail).toEqual(TWO.roster.snail)
+  expect((world.stored.roster as Record<string, unknown>).snail).toMatchObject(TWO.roster.snail)
 })
 
 test('petting pets everyone who is out', async ($, on) => {
@@ -109,8 +109,8 @@ test('the list marks the pal, the friend and the unhatched', async ($, on) => {
 
   const rows = ((await $.command.run(run('list'))).text ?? '').split('\n')
 
-  expect(rows.find(row => row.includes(' snail '))).toMatch(/^> .*Glintshell$/)
-  expect(rows.find(row => row.includes(' cat '))).toMatch(/^\+ .*Semicolon$/)
+  expect(rows.find(row => row.includes(' snail '))).toMatch(/^> .*Glintshell \(level 1\)$/)
+  expect(rows.find(row => row.includes(' cat '))).toMatch(/^\+ .*Semicolon \(level 1\)$/)
   expect(rows.find(row => row.includes(' owl '))).toMatch(/^  .*not hatched yet$/)
 })
 

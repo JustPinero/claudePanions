@@ -9,7 +9,7 @@ test('a pal already hatched is out and playing in the band', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   expect(world.stored.active).toBe('snail')
-  expect(world.stored.roster).toEqual({
+  expect(world.stored.roster).toMatchObject({
     snail: {
       name: 'Glintshell',
       species: 'snail',

@@ -1,11 +1,26 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Action, Pal, Place, Scene } from '../types'
-import { FIELD, REST, ZONE, advance, clamp, isSinging, stage } from './sim'
+import type { Action, Pal, Place, Scene, Shown } from '../types'
+import {
+  XP,
+  accessoryOf,
+  isElder,
+  isLoud,
+  isLucky,
+  levelOf,
+  moodOf,
+  petXp,
+  reactionTo,
+  rewardAt,
+  wander,
+  xpFor,
+} from './grow'
+import type { Outcome } from './grow'
+import { FIELD, REST, ZONE, advance, clamp, isHarmony, isSinging, seek, stage } from './sim'
 import type { Cast } from './sim'
-import { SPECIES, TALL, speciesOf } from './species'
-import type { Species } from './species'
+import { SPECIES, TALL, dressed, speciesOf } from './species'
+import type { Frame, Species } from './species'
 
 type Stats = { turns: number; tools: number; stumbles: number; pets: number }
 
@@ -18,20 +33,30 @@ const PLAY_TICKS = 70
 const SETTLE_MS = 45_000
 const SLOW_TURN_MS = 120_000
 const TRACK = 10
-const ACTIONS = ['pace', 'race', 'sing', 'dance'] as const
-const SHUFFLED = ['race', 'sing', 'dance'] as const
+/** How long a reaction to a tool call stays up. */
+const REACT_MS = 2500
+/** The least time between two quiet reactions, so a burst of calls does not flicker. */
+const REACT_GAP_MS = 1500
+const HOME = 'pal-home'
+const BUSH = ',;%;,'
+const ACTIONS = ['pace', 'race', 'sing', 'dance', 'fetch', 'nap', 'hide'] as const
+const SHUFFLED = ['race', 'sing', 'dance', 'fetch', 'hide'] as const
+const DROOPY = [
+  'Sighs. It has been a while since anyone said hello. (/pal pet)',
+  'Done, I suppose. A pat would not go amiss. (/pal pet)',
+] as const
 const NOTES = ['♪', '♫', '♪♪', '♫'] as const
 const EGG = '🥚 An egg is waiting. Type /pal to hatch it.'
 const USAGE =
-  'Usage: /pal [pet | list | choose <species> | friend <species>|none | action pace|race|sing|dance|shuffle | hatch | place above|below | name <new name> | mute | unmute]'
+  'Usage: /pal [pet | list | home | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | sound on|off | mute | unmute]'
 
 type ActionChoice = Action | 'shuffle'
 
 const view = atom({ plugin: 'claudepanions', key: 'view' } as const, null, {
-  shape: 'view-3',
+  shape: 'view-4',
 })
 const scene = atom({ plugin: 'claudepanions', key: 'scene' } as const, REST, {
-  shape: 'scene-2',
+  shape: 'scene-3',
 })
 
 // Module variables start over at a reload; what must last is in $.store.
@@ -43,9 +68,13 @@ const mem: {
   action: ActionChoice
   stats: Stats
   isMuted: boolean
+  hasSound: boolean
   place: Place
   anim: Timer | null
   settle: Timer | null
+  calm: Timer | null
+  reactAt: number
+  turnTools: number
   playLeft: number
   step: number
   hasStumbled: boolean
@@ -57,9 +86,13 @@ const mem: {
   action: 'pace',
   stats: { ...NO_STATS },
   isMuted: false,
+  hasSound: false,
   place: 'above',
   anim: null,
   settle: null,
+  calm: null,
+  reactAt: Number.NEGATIVE_INFINITY,
+  turnTools: 0,
   playLeft: 0,
   step: 0,
   hasStumbled: false,
@@ -74,12 +107,35 @@ const isSpecies = (id: unknown): id is string =>
 const pick = (lines: readonly string[], n: number): string =>
   lines[n % lines.length] ?? ''
 
-const hatchling = (species: Species, hatchedAt: number | null): Pal => ({
+const hatchling = (
+  species: Species,
+  hatchedAt: number | null,
+  isShiny = false,
+): Pal => ({
   name: species.name,
   species: species.id,
   personality: species.personality,
   hatchedAt,
+  xp: 0,
+  pettedAt: null,
+  streak: 0,
+  isShiny,
 })
+
+const count = (value: unknown): number =>
+  typeof value === 'number' && value >= 0 ? value : 0
+
+const shown = (pal: Pal, now: number): Shown => ({
+  ...pal,
+  mood: moodOf(pal, now),
+  level: levelOf(pal.xp),
+})
+
+const title = (pal: Pal): string =>
+  `${pal.name} the ${isElder(levelOf(pal.xp)) ? 'elder ' : ''}${pal.species}`
+
+/** A row as a Text takes it: never empty, so the row keeps its height. */
+const inked = (row: string): string => (row.trim() === '' ? ' ' : row.trim())
 
 const toPal = (value: unknown): Pal | null => {
   if (!isRecord(value) || typeof value.name !== 'string' || value.name === '') {
@@ -96,6 +152,10 @@ const toPal = (value: unknown): Pal | null => {
         ? value.personality
         : species.personality,
     hatchedAt: typeof value.hatchedAt === 'number' ? value.hatchedAt : null,
+    xp: count(value.xp),
+    pettedAt: typeof value.pettedAt === 'number' ? value.pettedAt : null,
+    streak: count(value.streak),
+    isShiny: value.isShiny === true,
   }
 }
 
@@ -146,7 +206,11 @@ const companion = (): Pal | null =>
 const cast = (): Cast =>
   [current(), companion()]
     .filter((pal): pal is Pal => pal !== null)
-    .map(pal => ({ name: pal.name, species: speciesOf(pal.species) }))
+    .map(pal => ({
+      name: pal.name,
+      species: speciesOf(pal.species),
+      isElder: isElder(levelOf(pal.xp)),
+    }))
 
 const isAction = (word: unknown): word is Action =>
   ACTIONS.some(one => one === word)
@@ -185,7 +249,15 @@ async function load($: EngineInterface): Promise<void> {
   mem.stats = toStats(await $.store.get('stats'))
   mem.isMuted = (await $.store.get('isMuted')) === true
   mem.place = (await $.store.get('place')) === 'below' ? 'below' : 'above'
-  mem.roster = toRoster(await $.store.get('roster'))
+  mem.hasSound = (await $.store.get('sound')) === true
+
+  const kept = await $.store.get('roster')
+  // A roster from before pals had records of their own has no experience in it.
+  let isOld =
+    isRecord(kept) &&
+    Object.values(kept).some(one => isRecord(one) && typeof one.xp !== 'number')
+
+  mem.roster = toRoster(kept)
 
   const active = await $.store.get('active')
   const friend = await $.store.get('friend')
@@ -203,8 +275,21 @@ async function load($: EngineInterface): Promise<void> {
     if (first !== null) {
       mem.roster[first.species] = first
       mem.active = first.species
-      await keep($)
+      isOld = true
     }
+  }
+
+  const pal = mem.roster[mem.active]
+
+  // What the pal out then had witnessed becomes its experience.
+  if (isOld && pal !== undefined) {
+    const { turns, tools, pets } = mem.stats
+
+    mem.roster[mem.active] = {
+      ...pal,
+      xp: pal.xp + turns * XP.turn + tools * XP.tool + pets * XP.pet,
+    }
+    await keep($)
   }
 
   mem.friend =
@@ -233,17 +318,30 @@ function restLine($: EngineInterface): void {
   $.ui.status(isShown ? line : undefined)
 }
 
+/** Publishes who is out and how they are: mood and level are as of now. */
+async function publish($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  const friend = companion()
+
+  await update($, view, () => ({
+    pal: hasPal() ? shown(current(), now) : null,
+    friend: friend === null ? null : shown(friend, now),
+    roster: SPECIES.flatMap(one => {
+      const pal = mem.roster[one.id]
+
+      return pal === undefined ? [] : [shown(pal, now)]
+    }),
+    place: mem.place,
+    isMuted: mem.isMuted,
+  }))
+}
+
 /** Publishes who is out and where, and puts the scene to rest. */
 async function show($: EngineInterface): Promise<void> {
   halt()
   mem.settle?.cancel()
   mem.settle = null
-  await update($, view, () => ({
-    pal: hasPal() ? current() : null,
-    friend: companion(),
-    place: mem.place,
-    isMuted: mem.isMuted,
-  }))
+  await publish($)
   await update($, scene, (was): Scene => ({
     ...stage(was, 'sleep', was.act, cast().length),
     line: null,
@@ -295,16 +393,49 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
   })
 }
 
+/** Shows what a pal makes of a tool call beside the field, for a moment. */
+async function react($: EngineInterface, text: string): Promise<void> {
+  if (mem.isMuted || mem.place !== 'above' || !hasPal()) {
+    return
+  }
+
+  const now = await $.clock.now()
+
+  if (!isLoud(text) && now - mem.reactAt < REACT_GAP_MS) {
+    return
+  }
+
+  mem.reactAt = now
+
+  const who = mem.stats.tools % cast().length
+
+  await update($, scene, (was): Scene => ({ ...was, react: { who, text } }))
+  mem.calm?.cancel()
+  mem.calm = $.clock.after(REACT_MS, () => {
+    void update($, scene, (was): Scene => ({ ...was, react: null }))
+  })
+}
+
+/** Plays a species' chirp, where the person turned sounds on. */
+function chirp($: EngineInterface, species: string): void {
+  if (!mem.hasSound || mem.isMuted) {
+    return
+  }
+
+  void $.audio
+    .play({ asset: `sounds/${species}.wav` }, { gain: 0.5 })
+    .catch(() => undefined)
+}
+
+/** Puts a line under the field; `text` is whole, the speaker's name included. */
 async function say(
   $: EngineInterface,
   speaker: Pal,
-  line: string,
+  text: string,
 ): Promise<void> {
   if (mem.isMuted) {
     return
   }
-
-  const text = `${speaker.name}: ${line}`
 
   mem.settle?.cancel()
 
@@ -321,28 +452,37 @@ async function say(
   })
 }
 
-function card(pal: Pal): string {
+function card(pal: Shown): string {
   const species = speciesOf(pal.species)
+  const worn = accessoryOf(pal.level)
   const hatched =
     pal.hatchedAt === null
       ? []
       : [`Hatched ${new Date(pal.hatchedAt).toISOString().slice(0, 10)}`]
-  const others = SPECIES.filter(
-    one => mem.roster[one.id] !== undefined && one.id !== pal.species,
-  ).map(one => `${mem.roster[one.id]?.name ?? one.name} the ${one.id}`)
+  const others = SPECIES.flatMap(one => {
+    const other = mem.roster[one.id]
+
+    return other === undefined || one.id === pal.species ? [] : [title(other)]
+  })
+  const floor = xpFor(pal.level)
+  const frame: Frame = pal.mood === 'droopy' ? 'sad' : pal.mood === 'happy' ? 'b' : 'a'
 
   return [
-    ...species.big.a.map(row => `   ${row}`),
+    ...dressed(species, pal.level, frame, worn !== null).map(row => `   ${row}`),
     '',
-    `${species.icon} ${pal.name} the ${species.id}`,
+    `${species.icon} ${title(pal)}${pal.isShiny ? ' ✦ shiny' : ''}`,
     pal.personality,
     '',
     ...hatched,
+    `Level ${pal.level} (${pal.xp - floor}/${xpFor(pal.level + 1) - floor} to level ${pal.level + 1})`,
+    `Mood: ${pal.mood}${pal.mood === 'droopy' ? ' (a /pal pet would help)' : ''}`,
+    ...(worn === null ? [] : [`Wearing: a ${worn.name}`]),
     `Turns witnessed: ${mem.stats.turns}`,
     `Tool calls watched: ${mem.stats.tools} (${mem.stats.stumbles} went wrong)`,
     `Times petted: ${mem.stats.pets}`,
     `Friend out with them: ${companion()?.name ?? 'nobody yet (/pal friend <species>)'}`,
     `While Claude works: ${mem.action}`,
+    `Sounds: ${mem.hasSound ? 'on' : 'off'}`,
     ...(others.length > 0 ? [`Also in your roster: ${others.join(', ')}`] : []),
     '',
     USAGE,
@@ -353,7 +493,10 @@ function list(): string {
   const rows = SPECIES.map(one => {
     const pal = mem.roster[one.id]
     const mark = one.id === mem.active ? '>' : one.id === mem.friend ? '+' : ' '
-    const who = pal === undefined ? 'not hatched yet' : pal.name
+    const who =
+      pal === undefined
+        ? 'not hatched yet'
+        : `${pal.name}${pal.isShiny ? ' ✦' : ''} (level ${levelOf(pal.xp)})`
 
     return `${mark} ${one.icon} ${one.id.padEnd(6)} ${one.right[0].padEnd(8)} ${who}`
   })
@@ -361,9 +504,16 @@ function list(): string {
   return [
     ...rows,
     '',
-    '> is your pal, + is their friend.',
+    '> is your pal, + is their friend, ✦ is a shiny.',
     '/pal choose <species> puts one out, /pal friend <species> adds a second, /pal hatch draws a new one by chance.',
   ].join('\n')
+}
+
+/** The line for a pal that has just reached `level`. */
+function levelLine(pal: Pal, level: number): string {
+  const reward = rewardAt(level)
+
+  return `${pal.name} reached level ${level}${reward === null ? '' : ` ${reward}`}!`
 }
 
 export const register: Register = on => {
@@ -375,7 +525,7 @@ export const register: Register = on => {
       description: hasPal()
         ? `Visit ${current().name}, your pal`
         : 'Hatch your pal',
-      argumentHint: '[pet | list | choose | friend | action | hatch | place | name | mute]',
+      argumentHint: '[pet | list | home | choose | friend | action | hatch | place | name | sound | mute]',
     })
     await show($)
     await begin($, 'play')
@@ -399,11 +549,30 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const ran = await next(e)
 
-    mem.stats.tools += 1
+    // Watching a call never changes it, or holds it up over a pal's mistake.
+    try {
+      const outcome: Outcome =
+        ran.deny !== undefined ? 'denied' : ran.isError === true ? 'error' : 'ok'
 
-    if (ran.deny === undefined && ran.isError === true) {
-      mem.stats.stumbles += 1
-      mem.hasStumbled = true
+      mem.stats.tools += 1
+      mem.turnTools += 1
+
+      if (outcome === 'error') {
+        mem.stats.stumbles += 1
+        mem.hasStumbled = true
+      }
+
+      const text = reactionTo(
+        e.tool,
+        e.tool === 'Bash' ? e.command : undefined,
+        outcome,
+      )
+
+      if (text !== null) {
+        await react($, text)
+      }
+    } catch {
+      // The call's own result stands.
     }
 
     return ran
@@ -423,12 +592,40 @@ export const register: Register = on => {
 
     mem.stats.turns += 1
 
+    // Everyone out earns from the turn, and keeps or loses their streak by it.
+    const now = await $.clock.now()
+    const gained = XP.turn + mem.turnTools * XP.tool
+    const ups: string[] = []
+
+    mem.turnTools = 0
+
+    for (const pal of [current(), companion()]) {
+      if (pal === null) {
+        continue
+      }
+
+      const streak = e.isAborted
+        ? pal.streak
+        : mem.hasStumbled
+          ? 0
+          : pal.streak + 1
+      const grown = { ...pal, xp: pal.xp + gained, streak }
+
+      mem.roster[pal.species] = grown
+
+      if (levelOf(grown.xp) > levelOf(pal.xp)) {
+        ups.push(levelLine(grown, levelOf(grown.xp)))
+      }
+    }
+
     // With two out, they take turns having the last word.
     const friend = companion()
     const speaker =
       friend !== null && mem.stats.turns % 2 === 0 ? friend : current()
     const species = speciesOf(speaker.species)
+    const isDroopy = moodOf(speaker, now) === 'droopy'
 
+    await keep($)
     await $.store.set('stats', mem.stats)
 
     const lines = e.isAborted
@@ -439,7 +636,14 @@ export const register: Register = on => {
           ? species.slow
           : species.done
 
-    await say($, speaker, pick(lines, mem.stats.turns))
+    const remark =
+      isDroopy && mem.stats.turns % 2 === 1
+        ? pick(DROOPY, mem.stats.turns)
+        : pick(lines, mem.stats.turns)
+
+    await publish($)
+    await say($, speaker, ups[0] ?? `${speaker.name}: ${remark}`)
+    chirp($, speaker.species)
     await begin($, 'play')
 
     return next(e)
@@ -451,8 +655,9 @@ export const register: Register = on => {
     // The first /pal, whatever follows it, hatches a pal picked by chance.
     if (!hasPal()) {
       const species = await draw($)
+      const now = await $.clock.now()
 
-      mem.roster[species.id] = hatchling(species, await $.clock.now())
+      mem.roster[species.id] = hatchling(species, now, isLucky(now))
       mem.active = species.id
       await keep($)
       await show($)
@@ -460,9 +665,9 @@ export const register: Register = on => {
 
       return {
         text: [
-          `An egg wobbles... ${species.icon} ${species.name} the ${species.id} hatches!`,
+          `An egg wobbles... ${species.icon} ${species.name} the ${species.id} hatches!${isLucky(now) ? ' ✦ It is a shiny one!' : ''}`,
           '',
-          card(current()),
+          card(shown(current(), now)),
         ].join('\n'),
       }
     }
@@ -472,7 +677,35 @@ export const register: Register = on => {
     const word = rest.join(' ')
 
     if (verb === '') {
-      return { text: card(pal) }
+      return { text: card(shown(pal, await $.clock.now())) }
+    }
+
+    if (verb === 'home') {
+      await publish($)
+
+      const opened = await $.ui.open({ id: HOME, title: 'Pal home' })
+
+      return {
+        text: opened.isPlaced
+          ? 'Your pals are at home in the pane.'
+          : 'The home pane is waiting for more room: widen the window and it will open.',
+      }
+    }
+
+    if (verb === 'sound') {
+      if (word !== 'on' && word !== 'off') {
+        return { text: 'Usage: /pal sound on|off' }
+      }
+
+      mem.hasSound = word === 'on'
+      await $.store.set('sound', mem.hasSound)
+      chirp($, pal.species)
+
+      return {
+        text: mem.hasSound
+          ? `${pal.name} will chirp when a turn ends. /pal sound off stops it.`
+          : `${pal.name} will keep quiet.`,
+      }
     }
 
     if (verb === 'list') {
@@ -480,9 +713,24 @@ export const register: Register = on => {
     }
 
     if (verb === 'pet') {
+      const now = await $.clock.now()
+
       mem.stats.pets += 1
+
+      for (const one of [pal, companion()]) {
+        if (one !== null) {
+          mem.roster[one.species] = {
+            ...one,
+            xp: one.xp + petXp(one.pettedAt, now),
+            pettedAt: now,
+          }
+        }
+      }
+
+      await keep($)
       await $.store.set('stats', mem.stats)
-      await say($, pal, '♥')
+      await publish($)
+      await say($, pal, `${pal.name}: ♥`)
 
       return {
         text: [pal, companion()]
@@ -614,7 +862,9 @@ export const register: Register = on => {
 
     if (verb === 'action') {
       if (word !== 'shuffle' && !isAction(word)) {
-        return { text: 'Usage: /pal action pace|race|sing|dance|shuffle' }
+        return {
+          text: 'Usage: /pal action pace|race|sing|dance|fetch|nap|hide|shuffle',
+        }
       }
 
       mem.action = word
@@ -627,10 +877,18 @@ export const register: Register = on => {
         race: isAlone ? 'run laps' : 'race each other',
         sing: isAlone ? 'sing' : 'sing a duet',
         dance: 'dance',
-        shuffle: 'race, sing or dance, a different one each turn,',
+        fetch: 'play fetch',
+        nap: 'nap',
+        hide: isAlone ? 'play peekaboo' : 'play hide and seek',
+        shuffle: 'race, sing, dance, fetch or hide, a different one each turn,',
       }[word]
+      const dog = [pal, companion()].find(one => one?.species === 'dog')
+      const extra =
+        word === 'fetch' && dog !== null && dog !== undefined
+          ? ` ${dog.name} has been waiting for this all day.`
+          : ''
 
-      return { text: `${who} ${what} while Claude works.` }
+      return { text: `${who} ${what} while Claude works.${extra}` }
     }
 
     if (verb === 'hatch') {
@@ -642,14 +900,16 @@ export const register: Register = on => {
         }
       }
 
-      mem.roster[species.id] = hatchling(species, await $.clock.now())
+      const now = await $.clock.now()
+
+      mem.roster[species.id] = hatchling(species, now, isLucky(now))
       mem.active = species.id
       await keep($)
       await show($)
       await begin($, 'play')
 
       return {
-        text: `An egg wobbles... ${species.icon} ${species.name} the ${species.id} hatches! ${pal.name} stays in your roster.`,
+        text: `An egg wobbles... ${species.icon} ${species.name} the ${species.id} hatches!${isLucky(now) ? ' ✦ It is a shiny one!' : ''} ${pal.name} stays in your roster.`,
       }
     }
 
@@ -675,30 +935,61 @@ export const register: Register = on => {
     }
 
     const now = await read($, scene)
-    const cast = [seen.pal, seen.friend].filter((pal): pal is Pal => pal !== null)
-    const isAsleep = now.mode === 'sleep'
-    const isRace = now.mode === 'work' && now.act === 'race'
-    const isSong = now.mode === 'work' && now.act === 'sing'
+    const cast = [seen.pal, seen.friend].filter((pal): pal is Shown => pal !== null)
+    const isWork = now.mode === 'work'
+    const isAsleep = now.mode === 'sleep' || (isWork && now.act === 'nap')
+    const isRace = isWork && now.act === 'race'
+    const isSong = isWork && now.act === 'sing'
+    const hasBall = now.mode === 'play' || (isWork && now.act === 'fetch')
+    const hiding = isWork && now.act === 'hide' ? seek(now.tick, cast.length) : null
     const isBeat = now.tick % 2 === 0
     const lanes = isRace ? cast.length : 1
     const remarkRows = now.line === null ? 0 : 1
-    // The full-size art where the band has the rows for it, else one row each.
+    // The full-size art where the band has the rows for it, else one row each;
+    // and a row above it for what the pals wear, where there is one more.
     const isBig = e.props.maxRows >= TALL * lanes + remarkRows
+    const hatRows =
+      isBig &&
+      cast.some(pal => accessoryOf(pal.level) !== null) &&
+      e.props.maxRows >= (TALL + 1) * lanes + remarkRows
+        ? 1
+        : 0
     const out = cast.map((pal, i) => {
       const species = speciesOf(pal.species)
       const actor = now.actors[i] ?? { x: 2, dir: 1, ball: 0 }
       const mini = actor.dir === 1 ? species.right : species.left
-      const art = isBig
-        ? isAsleep
-          ? species.big.sleep
+      const frame: Frame = isAsleep
+        ? 'sleep'
+        : pal.mood === 'droopy'
+          ? 'sad'
           : isBeat
-            ? species.big.a
-            : species.big.b
+            ? 'a'
+            : 'b'
+      const drawn = isBig
+        ? dressed(species, pal.level, frame, hatRows === 1)
         : [isAsleep ? mini[1] : mini[isBeat ? 0 : 1]]
+      const width = drawn[0]?.length ?? 0
+      const isHidden = hiding !== null && hiding.isHidden && hiding.hider === i
+      const bush = BUSH.slice(0, width)
+      // A hider is a bush on the ground where it stood.
+      const art = isHidden
+        ? drawn.map((_, r) =>
+            r === drawn.length - 1
+              ? bush.padStart(Math.floor((width + bush.length) / 2)).padEnd(width)
+              : ' '.repeat(width),
+          )
+        : drawn
+      const color = isHidden
+        ? 'green'
+        : pal.isShiny
+          ? species.shine
+          : species.color
 
-      return { pal, species, actor, art, width: art[0]?.length ?? 0 }
+      return { pal, species, actor, art, width, color, isHidden }
     })
-    const names = out.map(one => `${one.species.icon} ${one.pal.name}`).join(' & ')
+    const names = out
+      .map(one => `${one.species.icon} ${one.pal.name}${one.pal.isShiny ? ' ✦' : ''}`)
+      .join(' & ')
     const short = out.map(one => one.species.icon).join('')
     const zone = isRace || out.length === 1 ? FIELD : ZONE
     const span = isRace ? FIELD : (zone + 1) * out.length
@@ -709,7 +1000,7 @@ export const register: Register = on => {
       return (
         <Box>
           {out.map(one => (
-            <Text color={one.species.color}>
+            <Text color={one.color}>
               {isAsleep ? one.species.right[1] : one.species.right[0]}{' '}
             </Text>
           ))}
@@ -718,21 +1009,56 @@ export const register: Register = on => {
     }
 
     const hasNames = names.length <= room
-    const rows = Array.from({ length: isBig ? TALL : 1 }, (_, r) => r)
-    const middle = Math.floor(rows.length / 2)
+    const rows = Array.from({ length: isBig ? TALL + hatRows : 1 }, (_, r) => r)
+    const top = hatRows
+    const middle = hatRows + Math.floor((rows.length - hatRows) / 2)
     const ground = rows.length - 1
+    // What is said beside the field: a pal's reaction to a tool call on the
+    // top row, the action's own news on the middle one, where there is room.
+    const spare = room - (hasNames ? names.length : short.length)
+    const reactor = now.react === null ? undefined : out[now.react.who]
+    // With two out the reaction names whose it is, where that fits too.
+    const reaction =
+      now.react === null || reactor === undefined
+        ? null
+        : ([
+            `${out.length > 1 ? `${reactor.species.icon} ` : ''}${now.react.text}`,
+            now.react.text,
+          ].find(text => text.length + 2 <= spare) ?? null)
+    const aside = (r: number): string => {
+      if (r === top && reaction !== null) {
+        return ` ${reaction}`
+      }
+
+      const note = !isRace && isWork && r === middle ? now.note : null
+
+      return note !== null && note.length + 2 <= spare ? ` ${note}` : ''
+    }
 
     /** One row of one pal's part of the field: `width` cells across. */
     const strip = (one: (typeof out)[number], i: number, r: number, width: number) => {
       const row = one.art[r] ?? ''
       const lead = row.length - row.trimStart().length
       const x = clamp(one.actor.x, width - one.width)
-      const hasBall = now.mode === 'play' && r === ground
-      const isBallLeft = hasBall && one.actor.ball < x
-      const isBallRight = hasBall && one.actor.ball > x + one.width - 1
+      const isBallRow = hasBall && r === ground && one.actor.ball >= 0
+      const isBallLeft = isBallRow && one.actor.ball < x
+      const isBallRight = isBallRow && one.actor.ball > x + one.width - 1
       const before = isBallLeft ? x - one.actor.ball - 1 : x
+      const isCarrying = hasBall && r === ground && one.actor.ball < 0
       const hasSong =
         isSong && r === middle && isSinging(now.tick, i, out.length)
+      // Small marks beside the head, where the pal is not hard against the edge.
+      const hasMarkRoom = x + one.width + 3 <= width && !one.isHidden
+      const mark =
+        r !== top || !hasMarkRoom
+          ? null
+          : isAsleep
+            ? ' zZ'
+            : one.pal.isShiny && isBeat
+              ? ' ✦'
+              : one.pal.mood === 'happy' && now.tick % 6 < 2
+                ? ' ♥'
+                : null
 
       return (
         <Box width={width}>
@@ -742,13 +1068,17 @@ export const register: Register = on => {
             </Box>
           )}
           <Box marginLeft={before + lead}>
-            <Text color={one.species.color}>{row.trim()}</Text>
+            <Text color={one.color} dimColor={one.isHidden}>
+              {inked(row)}
+            </Text>
           </Box>
-          {isAsleep && r === 0 && <Text dimColor> zZ</Text>}
+          {isCarrying && <Text dimColor>o</Text>}
+          {mark !== null && <Text dimColor>{mark}</Text>}
           {hasSong && (
-            <Text color={one.species.color}>
+            <Text color={one.color}>
               {' '}
-              {NOTES[now.tick % NOTES.length]} {one.species.song}
+              {isHarmony(now.tick, out.length) ? '♪♫' : NOTES[now.tick % NOTES.length]}{' '}
+              {one.species.song}
             </Text>
           )}
           {isBallRight && (
@@ -786,6 +1116,7 @@ export const register: Register = on => {
                   {r === middle && i === 0 && now.note !== null
                     ? `  ${now.note}`
                     : ''}
+                  {i === 0 ? aside(r) : ''}
                 </Text>
               </Box>
             )),
@@ -811,9 +1142,61 @@ export const register: Register = on => {
                 <Text dimColor>│</Text>
               </Box>
             ))}
+            <Text dimColor>{aside(r) === '' ? ' ' : aside(r)}</Text>
           </Box>
         ))}
         {remark}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: HOME }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const seen = await read($, view)
+
+    if (seen === null || seen.roster.length === 0) {
+      return <Text dimColor>{EGG}</Text>
+    }
+
+    const now = await read($, scene)
+    const isAsleep = now.mode === 'sleep'
+
+    return (
+      <Box flexDirection="column">
+        {seen.roster.map((pal, i) => {
+          const species = speciesOf(pal.species)
+          const frame: Frame = isAsleep
+            ? 'sleep'
+            : pal.mood === 'droopy'
+              ? 'sad'
+              : (now.tick + i) % 2 === 0
+                ? 'a'
+                : 'b'
+          const art = dressed(species, pal.level, frame, true)
+          const width = art[0]?.length ?? 0
+          const max = Math.min(e.props.bodyColumns - width - 2, 24)
+          const x = isAsleep ? 0 : wander(now.tick, i, max)
+          const isOut =
+            pal.species === seen.pal?.species || pal.species === seen.friend?.species
+
+          return (
+            <Box flexDirection="column">
+              {art.map(row => (
+                <Box marginLeft={x + row.length - row.trimStart().length}>
+                  <Text color={pal.isShiny ? species.shine : species.color}>
+                    {inked(row)}
+                  </Text>
+                </Box>
+              ))}
+              <Text dimColor>
+                {species.icon} {pal.name}
+                {pal.isShiny ? ' ✦' : ''} · level {pal.level} · {pal.mood}
+                {isOut ? ' · out with you' : ''}
+              </Text>
+              <Text> </Text>
+            </Box>
+          )
+        })}
       </Box>
     )
   })

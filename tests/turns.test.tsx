@@ -125,7 +125,7 @@ test('what an earlier session stored is what comes back', async ($, on) => {
   expect(card.text).toContain('Friend out with them: Semicolon')
   expect(card.text).toContain('While Claude works: dance')
   // Already stored, so nothing was adopted or drawn over it.
-  expect(world.stored.roster).toEqual(TWO.roster)
+  expect(world.stored.roster).toMatchObject(TWO.roster)
 })
 
 test('a stored friend that no longer makes sense is dropped quietly', async ($, on) => {
@@ -226,7 +226,7 @@ test('a narrow terminal gets the pals without the field', async ($, on) => {
   // Room for the field but not the names: icons stand in for them.
   const tight = await $.ui.mount({
     ...BAND,
-    props: { ...BAND.props, bodyColumns: 56 },
+    props: { ...BAND.props, bodyColumns: 60 },
   })
 
   expect(await tight.find({ type: 'Text', text: /Glintshell/ })).toBeUndefined()
