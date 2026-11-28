@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
+import { ELDER, accessoryOf } from '../hooks/grow'
 import { ZONE } from '../hooks/sim'
-import { SPECIES, TALL, speciesOf, widthOf } from '../hooks/species'
+import { SPECIES, TALL, dressed, speciesOf, widthOf } from '../hooks/species'
 
 test('every species has a unique id and a name', () => {
   const ids = SPECIES.map(one => one.id)
@@ -67,4 +68,46 @@ test('every species has something to say for every way a turn can end', () => {
 test('an unknown species falls back to the first rather than failing', () => {
   expect(speciesOf('dragon').id).toBe(SPECIES[0]?.id)
   expect(speciesOf('owl').name).toBe('Professor Hoot')
+})
+
+test('the sad face and the elder form are drawn to the same rules as the rest', () => {
+  for (const one of SPECIES) {
+    // Sad is the same size as the other frames, and looks different.
+    expect(one.big.sad).toHaveLength(TALL)
+    expect(one.big.sad.map(row => row.length)).toEqual(one.big.a.map(row => row.length))
+    expect(one.big.sad.join()).not.toBe(one.big.a.join())
+    expect(one.big.sad.join()).not.toBe(one.big.sleep.join())
+
+    const frames = [one.elder.a, one.elder.b, one.elder.sleep, one.elder.sad]
+
+    for (const frame of frames) {
+      expect(frame).toHaveLength(TALL)
+    }
+
+    expect(new Set(frames.flat().map(row => row.length)).size).toBe(1)
+    expect(new Set(frames.map(frame => frame.join())).size).toBe(4)
+    // An elder is bigger, and still fits its half of the field singing.
+    expect(widthOf(one, true)).toBeGreaterThan(widthOf(one))
+    expect(widthOf(one, true) + 1 + 2 + 1 + one.song.length).toBeLessThanOrEqual(ZONE)
+    expect(one.shine).not.toBe(one.color)
+  }
+})
+
+test('what a pal wears sits in a row of its own, inside the width of the art', () => {
+  for (const one of SPECIES) {
+    for (const level of [1, 3, 5, 8, ELDER]) {
+      const plain = dressed(one, level, 'a', false)
+      const rows = dressed(one, level, 'a', true)
+      const worn = accessoryOf(level)
+
+      expect(plain).toHaveLength(TALL)
+      expect(rows).toHaveLength(TALL + 1)
+      expect(rows.slice(1)).toEqual(plain)
+      expect(rows[0]?.length).toBe(plain[0]?.length)
+      expect(rows[0]?.trim()).toBe(worn === null ? '' : worn.art)
+    }
+
+    expect(dressed(one, ELDER, 'a', false)).toEqual([...one.elder.a])
+    expect(dressed(one, ELDER - 1, 'sleep', false)).toEqual([...one.big.sleep])
+  }
 })

@@ -1,3 +1,35 @@
+import { accessoryOf, isElder } from './grow'
+
+/** One drawing of a pal: two frames awake, one asleep, one sad, all one size. */
+export type Form = {
+  a: readonly string[]
+  b: readonly string[]
+  sleep: readonly string[]
+  sad: readonly string[]
+}
+
+export type Frame = keyof Form
+
+/**
+ * A form from its open-eyed rows: `eyes` is the open eyes as drawn, then what
+ * replaces them glad, asleep and sad; `wag` is the one row frame b redraws.
+ */
+const form = (
+  rows: readonly string[],
+  eyes: readonly [string, string, string, string],
+  wag?: readonly [number, string],
+): Form => {
+  const [open, glad, shut, sad] = eyes
+  const face = (to: string): string[] => rows.map(row => row.replace(open, to))
+
+  return {
+    a: rows,
+    b: face(glad).map((row, i) => (wag !== undefined && wag[0] === i ? wag[1] : row)),
+    sleep: face(shut),
+    sad: face(sad),
+  }
+}
+
 export type Species = {
   id: string
   /** The name a newly hatched one gets. */
@@ -9,8 +41,15 @@ export type Species = {
   pace: number
   /** What it sings, in at most seven characters. */
   song: string
-  /** The full-size art: two frames awake and one asleep, three rows each, all one width. */
-  big: { a: readonly string[]; b: readonly string[]; sleep: readonly string[] }
+  /** The colour a shiny one is drawn in. */
+  shine: string
+  /** The full-size art: three rows a frame, all one width. */
+  big: Form
+  /** The form a pal grows into at a high level: three rows, wider. */
+  elder: Form
+  /** The column what it wears sits at, where the middle would look wrong. */
+  hat?: number
+  elderHat?: number
   /** The one-row art, for a band too short or narrow for the big one: two frames facing right and two facing left, one width. */
   right: readonly [string, string]
   left: readonly [string, string]
@@ -29,13 +68,18 @@ export const SPECIES: readonly Species[] = [
       'A patient snail who reads every line twice and is in no hurry to tell you what it found.',
     icon: '🐌',
     color: '#c9a227',
+    shine: '#ffe066',
     pace: 3,
     song: 'la la~',
     big: {
       a: ["  __  o o", " /@ \\_|/ ", " \\__/___)"],
       b: ["  __   oo", " /@ \\_|/ ", "_\\__/___)"],
       sleep: ["  __  - -", " /@ \\_|/ ", " \\__/___)"],
+      sad: ["  __  . .", " /@ \\_|/ ", " \\__/___)"],
     },
+    elder: form(["   ___  o o", "  /@@ \\_|/ ", " _\\___/___)"], ['o o', ' oo', '- -', '. .'], [2, "__\\___/___)"]),
+    hat: 6,
+    elderHat: 8,
     right: ['_@"', "_@'"],
     left: ['"@_', "'@_"],
     done: [
@@ -62,13 +106,16 @@ export const SPECIES: readonly Species[] = [
       'A cat who watches every keystroke with total attention and no intention of helping.',
     icon: '🐈',
     color: '#e08a3c',
+    shine: '#ffd1e8',
     pace: 1,
     song: 'meow~',
     big: {
       a: [" /\\_/\\ ", "( o.o )", " > ^ < "],
       b: [" /\\_/\\ ", "( ^.^ )", " > ^ <~"],
       sleep: [" /\\_/\\ ", "( -.- )", " > ^ < "],
+      sad: [" /\\_/\\ ", "( T.T )", " > ^ < "],
     },
+    elder: form([" /\\___/\\ ", "(= o.o =)", " (\")_(\") "], ['o.o', '^.^', '-.-', 'T.T'], [2, " (\")_(\")~"]),
     right: ['~(=^.^)', '-(=^-^)'],
     left: ['(^.^=)~', '(^-^=)-'],
     done: [
@@ -91,13 +138,18 @@ export const SPECIES: readonly Species[] = [
       'A rubber duck who has heard every bug explained out loud and still listens kindly.',
     icon: '🦆',
     color: '#f2c94c',
+    shine: '#9be7ff',
     pace: 1,
     song: 'quack!',
     big: {
       a: ["  __    ", "<(o )___", " ( ._> /"],
       b: ["  __    ", "<(^ )___", " ( ._>_/"],
       sleep: ["  __    ", "<(- )___", " ( ._> /"],
+      sad: ["  __    ", "<(T )___", " ( ._> /"],
     },
+    elder: form(["  _v_     ", "<(o  )____", " (  .__> /"], ['(o ', '(^ ', '(- ', '(T '], [2, " (  .__>_/"]),
+    hat: 1,
+    elderHat: 1,
     right: ['__(.)<', '__(.)='],
     left: ['>(.)__', '=(.)__'],
     done: [
@@ -120,13 +172,16 @@ export const SPECIES: readonly Species[] = [
       'A tiny tree frog with a very large voice who sings whenever something goes right.',
     icon: '🐸',
     color: '#6fa287',
+    shine: '#b6ff8a',
     pace: 2,
     song: 'ko-KEE!',
     big: {
       a: ["  @..@  ", " (----) ", "( >__< )"],
       b: ["  @..@  ", " (-<>-) ", "( >__< )"],
       sleep: ["  -..-  ", " (----) ", "( >__< )"],
+      sad: ["  u..u  ", " (----) ", "( >__< )"],
     },
+    elder: form(["  @@..@@  ", " (------) ", "(( >__< ))"], ['@@..@@', '@@..@@', '--..--', 'uu..uu'], [1, " (--<>--) "]),
     right: ['(@..@)', '(@--@)'],
     left: ['(@..@)', '(@--@)'],
     done: [
@@ -149,13 +204,16 @@ export const SPECIES: readonly Species[] = [
       'An owl who has read the documentation, all of it, and would like you to know that.',
     icon: '🦉',
     color: '#a67c52',
+    shine: '#ffd27f',
     pace: 2,
     song: 'hoo hoo',
     big: {
       a: [" ,___, ", " (o,o) ", " (\")\") "],
       b: [" ,___, ", " (O,O) ", " (\")\") "],
       sleep: [" ,___, ", " (-,-) ", " (\")\") "],
+      sad: [" ,___, ", " (T,T) ", " (\")\") "],
     },
+    elder: form([" ^,___,^ ", " {(o,o)} ", "  (\")\")  "], ['o,o', 'O,O', '-,-', 'T,T']),
     right: ['{o,o}', '{-,-}'],
     left: ['{o,o}', '{-,-}'],
     done: [
@@ -178,13 +236,16 @@ export const SPECIES: readonly Species[] = [
       'A crab who approaches every problem sideways and is suspicious of anything unchecked.',
     icon: '🦀',
     color: '#e5533d',
+    shine: '#ff9ecb',
     pace: 1,
     song: 'clack!',
     big: {
       a: ["(\\/) (\\/)", "  \\o_o/  ", " _/|||\\_ "],
       b: ["(||) (||)", "  \\o_o/  ", " _/|||\\_ "],
       sleep: ["(\\/) (\\/)", "  \\-_-/  ", " _/|||\\_ "],
+      sad: ["(\\/) (\\/)", "  \\T_T/  ", " _/|||\\_ "],
     },
+    elder: form(["(\\/)   (\\/)", "  \\\\o_o//  ", " _//|||\\\\_ "], ['o_o', 'o_o', '-_-', 'T_T'], [0, "(||)   (||)"]),
     right: ['V(;,;)V', 'v(;,;)v'],
     left: ['V(;,;)V', 'v(;,;)v'],
     done: [
@@ -207,13 +268,16 @@ export const SPECIES: readonly Species[] = [
       'A friendly ghost who haunts the terminal and remembers every process that ever ended here.',
     icon: '👻',
     color: '#b9b4e6',
+    shine: '#e8fbff',
     pace: 2,
     song: 'ooOOoo',
     big: {
       a: [" .---. ", "( o o )", " VvVvV "],
       b: [" .---. ", "( ^o^ )", " vVvVv "],
       sleep: [" .---. ", "( - - )", " VvVvV "],
+      sad: [" .---. ", "( T T )", " VvVvV "],
     },
+    elder: form([" .-----. ", "(  o o  )", " VvVvVvV "], ['o o', '^o^', '- -', 'T T'], [2, " vVvVvVv "]),
     right: ['~~(o o)', '~-(o o)'],
     left: ['(o o)~~', '(o o)-~'],
     done: [
@@ -236,13 +300,16 @@ export const SPECIES: readonly Species[] = [
       'A small robot who is thrilled by passing checks and reports everything as a status code.',
     icon: '🤖',
     color: '#6cb6e8',
+    shine: '#ffe14d',
     pace: 1,
     song: 'beep!',
     big: {
       a: ["  _T_  ", " [o_o] ", " d|_|b "],
       b: ["  _T_  ", " [^_^] ", " q|_|p "],
       sleep: ["  _T_  ", " [-_-] ", " d|_|b "],
+      sad: ["  _T_  ", " [T_T] ", " d|_|b "],
     },
+    elder: form(["  _TT_   ", " [[o_o]] ", " d|===|b "], ['o_o', '^_^', '-_-', 'T_T'], [2, " q|===|p "]),
     right: ['d[o_o]b', 'q[o_o]p'],
     left: ['d[o_o]b', 'q[o_o]p'],
     done: [
@@ -265,13 +332,16 @@ export const SPECIES: readonly Species[] = [
       'A dog who is certain every change you make is the best change anyone has ever made.',
     icon: '🐕',
     color: '#c68642',
+    shine: '#fff1c9',
     pace: 1,
     song: 'awoo~',
     big: {
       a: [" /)___(\\ ", "( o . o )", "  \\_U_/  "],
       b: [" /)___(\\ ", "( ^ . ^ )", "  \\_U_/ ~"],
       sleep: [" /)___(\\ ", "( - . - )", "  \\_U_/  "],
+      sad: [" /)___(\\ ", "( T . T )", "  \\_U_/  "],
     },
+    elder: form([" /))___((\\ ", "(  o . o  )", "  \\__U__/  "], ['o . o', '^ . ^', '- . -', 'T . T'], [2, "  \\__U__/ ~"]),
     right: ['~U^.^U', '-U^.^U'],
     left: ['U^.^U~', 'U^.^U-'],
     done: [
@@ -294,9 +364,39 @@ const FALLBACK = SPECIES[0] as Species
 export const speciesOf = (id: string): Species =>
   SPECIES.find(one => one.id === id) ?? FALLBACK
 
+export const formOf = (species: Species, isGrown = false): Form =>
+  isGrown ? species.elder : species.big
+
 /** Cells across of a species' full-size art, which the field is laid out for. */
-export const widthOf = (species: Species): number =>
-  species.big.a[0]?.length ?? species.right[0].length
+export const widthOf = (species: Species, isGrown = false): number =>
+  formOf(species, isGrown).a[0]?.length ?? species.right[0].length
 
 /** Rows of the full-size art. */
 export const TALL = 3
+
+/**
+ * One frame of a pal as its level has it: the elder form from that level on,
+ * and with `hasHatRow` a row above for what it wears (blank if nothing yet).
+ */
+export const dressed = (
+  species: Species,
+  level: number,
+  frame: Frame,
+  hasHatRow: boolean,
+): string[] => {
+  const isGrown = isElder(level)
+  const rows = [...formOf(species, isGrown)[frame]]
+
+  if (!hasHatRow) {
+    return rows
+  }
+
+  const width = rows[0]?.length ?? 0
+  const worn = accessoryOf(level)
+  const at =
+    (isGrown ? species.elderHat : species.hat) ?? Math.floor((width - 3) / 2)
+  const top =
+    worn === null ? ' '.repeat(width) : (' '.repeat(at) + worn.art).padEnd(width)
+
+  return [top, ...rows]
+}

@@ -37,7 +37,34 @@ export const BAND = {
 export type World = {
   stored: Record<string, unknown>
   statuses: (string | undefined)[]
+  /** What the clock says; a test moves it on by setting it. */
+  now: number
+  /** The assets of the clips played. */
+  played: string[]
+  /** The ids of the panes opened. */
+  opened: string[]
+  /** False, and a clip fails to play. */
+  canPlay: boolean
+  /** False, and a pane finds no room. */
+  hasRoom: boolean
 }
+
+export const PANE = {
+  plugin: 'claudepanions',
+  component: 'Pane',
+  requestId: 'pal-home',
+  surface: 'terminal',
+  props: {
+    title: 'Pal home',
+    isFocused: false,
+    bodyColumns: 40,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+export const DAY = 86_400_000
 
 // Each hook here stands for the engine beneath the plugin.
 export const engine = (
@@ -46,7 +73,15 @@ export const engine = (
   now: number,
   stored: Record<string, unknown> = {},
 ): World => {
-  const world: World = { stored: { ...seed, ...stored }, statuses: [] }
+  const world: World = {
+    stored: { ...seed, ...stored },
+    statuses: [],
+    now,
+    played: [],
+    opened: [],
+    canPlay: true,
+    hasRoom: true,
+  }
 
   on('store.get', (_, e) => ({ value: world.stored[e.key] }))
   on('store.set', (_, e) => {
@@ -54,7 +89,23 @@ export const engine = (
 
     return { value: undefined }
   })
-  on('clock.now', () => ({ value: now }))
+  on('clock.now', () => ({ value: world.now }))
+  on('audio.play', (_, e) => {
+    if (!world.canPlay) {
+      throw new Error('no player')
+    }
+
+    world.played.push(e.clip.asset ?? '')
+
+    return { value: undefined }
+  })
+  on('ui.open', (_, e) => {
+    world.opened.push(e.id)
+
+    return world.hasRoom
+      ? { value: { isPlaced: true } }
+      : { value: { isPlaced: false, reason: 'too narrow' } }
+  })
   on('command.register', () => ({ value: { command: 'pal' } }))
   on('ui.status', (_, e) => {
     world.statuses.push(e.text)
