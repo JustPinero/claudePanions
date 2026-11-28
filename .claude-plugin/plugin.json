@@ -1,9 +1,10 @@
 {
   "name": "claudepanions",
-  "version": "0.4.0",
-  "description": "Pals for Claude Code: small creatures that live above your prompt and race, sing or dance while Claude works.",
+  "version": "1.0.0",
+  "description": "Pals for Claude Code: small creatures that live above your prompt, react to what Claude does, and race, sing, dance, fetch or hide while it works.",
   "types": "./types/index.d.ts",
   "author": {
     "name": "JustPinero"
-  }
+  },
+  "license": "MIT"
 }
