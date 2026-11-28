@@ -1,7 +1,8 @@
 {
   "name": "claudepanions",
-  "version": "0.1.0",
-  "description": "A small companion that lives in your Claude Code status line, crawls while Claude works, and comments on the turn.",
+  "version": "0.4.0",
+  "description": "Pals for Claude Code: small creatures that live above your prompt and race, sing or dance while Claude works.",
+  "types": "./types/index.d.ts",
   "author": {
     "name": "JustPinero"
   }
