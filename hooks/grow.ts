@@ -47,14 +47,21 @@ export const rewardAt = (level: number): string | null => {
   return earned === undefined ? null : `and earns a ${earned.name}`
 }
 
+/** A pal's mood now; `isFailing` is whether the project's tests last failed. */
 export const moodOf = (
   pal: Pick<Pal, 'hatchedAt' | 'pettedAt' | 'streak'>,
   now: number,
+  isFailing = false,
 ): Mood => {
   const since = now - (pal.pettedAt ?? pal.hatchedAt ?? now)
 
   if (pal.pettedAt !== null && since <= GLOW_MS) {
     return 'happy'
+  }
+
+  // Red tests worry a pal until they pass, or until someone pets it.
+  if (isFailing) {
+    return 'droopy'
   }
 
   if (since > NEGLECT_MS) {

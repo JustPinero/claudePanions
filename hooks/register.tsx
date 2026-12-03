@@ -3,6 +3,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Action, Pal, Place, Scene, Shown } from '../types'
 import {
+  STREAK,
   XP,
   accessoryOf,
   isElder,
@@ -31,6 +32,22 @@ import {
   visitGap,
 } from './home'
 import type { Home, Homes, Pack, Scope, Visits } from './home'
+import {
+  KEEPSAKES,
+  LEAF_ODDS,
+  PEBBLE_ODDS,
+  broughtLine,
+  isFound,
+  isMerge,
+  isTestRun,
+  keepsakeOf,
+  parseFocus,
+  shelfLine,
+  spanOf,
+  stock,
+  toShelf,
+} from './keeps'
+import type { Shelf } from './keeps'
 import { FIELD, REST, ZONE, advance, clamp, isHarmony, isSinging, seek, stage } from './sim'
 import type { Cast } from './sim'
 import { SPECIES, TALL, dressed, speciesOf } from './species'
@@ -61,17 +78,21 @@ const DROOPY = [
   'Sighs. It has been a while since anyone said hello. (/pal pet)',
   'Done, I suppose. A pat would not go amiss. (/pal pet)',
 ] as const
+const WORRIED = [
+  'Keeps glancing at those red tests.',
+  'Done. The tests are still failing, though, and it shows.',
+] as const
 const NOTES = ['♪', '♫', '♪♪', '♫'] as const
 const EGG = '🥚 An egg is waiting. Type /pal to hatch it.'
 const USAGE =
-  'Usage: /pal [pet | list | home | setup | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | here [on|off|<species>|shared] | scope all|chosen | visits off|rare|often | visit | sound on|off | sound pack real|synth | mute | unmute]'
+  'Usage: /pal [pet | list | home | setup | shelf | focus <minutes>|off | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | here [on|off|<species>|shared] | scope all|chosen | visits off|rare|often | visit | sound on|off | sound pack real|synth | mute | unmute]'
 /** The tool the model sets things up with, as the model calls it. */
 const TOOL = 'mcp__claudepanions__configure'
 
 type ActionChoice = Action | 'shuffle'
 
 const view = atom({ plugin: 'claudepanions', key: 'view' } as const, null, {
-  shape: 'view-4',
+  shape: 'view-5',
 })
 const scene = atom({ plugin: 'claudepanions', key: 'scene' } as const, REST, {
   shape: 'scene-4',
@@ -96,6 +117,14 @@ const mem: {
   /** Whether the line under the field is a visit's. */
   isVisiting: boolean
   visit: Timer | null
+  /** The projects whose tests last failed. */
+  health: Record<string, true>
+  shelf: Shelf
+  /** What this turn has turned up so far, by keepsake id. */
+  finds: string[]
+  /** When the focus under way ends; 0 for none. */
+  focusUntil: number
+  focus: Timer | null
   friend: string | null
   action: ActionChoice
   stats: Stats
@@ -123,6 +152,11 @@ const mem: {
   isWorking: false,
   isVisiting: false,
   visit: null,
+  health: {},
+  shelf: {},
+  finds: [],
+  focusUntil: 0,
+  focus: null,
   friend: null,
   action: 'pace',
   stats: { ...NO_STATS },
@@ -166,9 +200,12 @@ const hatchling = (
 const count = (value: unknown): number =>
   typeof value === 'number' && value >= 0 ? value : 0
 
+/** Whether this project's tests last failed. */
+const isFailing = (): boolean => mem.health[mem.cwd] === true
+
 const shown = (pal: Pal, now: number): Shown => ({
   ...pal,
-  mood: moodOf(pal, now),
+  mood: moodOf(pal, now, isFailing()),
   level: levelOf(pal.xp),
 })
 
@@ -240,6 +277,12 @@ const isAway = (): boolean => !isWelcome(mem.scope, mem.homes[mem.cwd])
 
 /** Whether nothing is to be drawn, said or played here. */
 const isQuiet = (): boolean => mem.isMuted || isAway()
+
+/** Whether everyone is napping through a focus. */
+const isFocused = (): boolean => mem.focusUntil > 0
+
+/** Whether nothing is to be said, shown beside the field or played. */
+const isHushed = (): boolean => isQuiet() || isFocused()
 
 /** Works out who is out here: the project's own pal, else the shared one. */
 function resolve(): void {
@@ -328,6 +371,22 @@ async function load($: EngineInterface): Promise<void> {
   mem.visits = isVisits(visits) ? visits : 'rare'
   mem.pack = isPack(pack) ? pack : 'synth'
   mem.homes = toHomes(await $.store.get('homes'), isSpecies)
+  mem.shelf = toShelf(await $.store.get('shelf'))
+
+  const health = await $.store.get('health')
+  const focusUntil = await $.store.get('focusUntil')
+
+  mem.health = {}
+
+  if (isRecord(health)) {
+    for (const [path, value] of Object.entries(health)) {
+      if (value === true) {
+        mem.health[path] = true
+      }
+    }
+  }
+
+  mem.focusUntil = typeof focusUntil === 'number' && focusUntil > 0 ? focusUntil : 0
 
   const kept = await $.store.get('roster')
   // A roster from before pals had records of their own has no experience in it.
@@ -412,6 +471,7 @@ async function publish($: EngineInterface): Promise<void> {
     }),
     place: mem.place,
     isMuted: isQuiet(),
+    shelf: shelfLine(mem.shelf),
   }))
 }
 
@@ -438,6 +498,16 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
 
   const pal = current()
   const out = cast()
+
+  // Through a focus everyone naps, whatever the turn does.
+  if (isFocused()) {
+    await update($, scene, (was): Scene => ({
+      ...stage(was, 'sleep', was.act, out.length),
+      line: null,
+    }))
+
+    return
+  }
 
   if (mem.place === 'below') {
     if (mode === 'work') {
@@ -479,7 +549,7 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
 
 /** Shows what a pal makes of a tool call beside the field, for a moment. */
 async function react($: EngineInterface, text: string): Promise<void> {
-  if (isQuiet() || mem.place !== 'above' || !hasPal()) {
+  if (isHushed() || mem.place !== 'above' || !hasPal()) {
     return
   }
 
@@ -502,7 +572,7 @@ async function react($: EngineInterface, text: string): Promise<void> {
 
 /** Plays a species' chirp, where the person turned sounds on. */
 function chirp($: EngineInterface, species: string): void {
-  if (!mem.hasSound || isQuiet()) {
+  if (!mem.hasSound || isHushed()) {
     return
   }
 
@@ -517,7 +587,7 @@ async function say(
   speaker: Pal,
   text: string,
 ): Promise<void> {
-  if (isQuiet()) {
+  if (isHushed()) {
     return
   }
 
@@ -542,7 +612,7 @@ async function say(
  * or null where no visit could be paid.
  */
 async function visit($: EngineInterface): Promise<string | null> {
-  if (isQuiet() || !hasPal() || mem.place !== 'above' || mem.isWorking) {
+  if (isHushed() || !hasPal() || mem.place !== 'above' || mem.isWorking) {
     return null
   }
 
@@ -558,10 +628,18 @@ async function visit($: EngineInterface): Promise<string | null> {
   })
   const now = await $.clock.now()
   const guest = others[Math.floor(now / 1000) % Math.max(1, others.length)] ?? null
+  // Now and then a leaf comes along.
+  const hasLeaf = isFound(now, LEAF_ODDS)
   const line =
     guest === null
-      ? `${pal.name} wakes up for a stroll.`
-      : `${guest.name} drops by to say hello.`
+      ? `${pal.name} wakes up for a stroll${hasLeaf ? ', and finds a leaf. 🍃' : '.'}`
+      : `${guest.name} drops by to say hello${hasLeaf ? ', and leaves a leaf. 🍃' : '.'}`
+
+  if (hasLeaf) {
+    mem.shelf = stock(mem.shelf, ['leaf'])
+    await $.store.set('shelf', mem.shelf)
+    await publish($)
+  }
 
   mem.playLeft = VISIT_TICKS
   mem.isVisiting = true
@@ -593,6 +671,55 @@ async function visit($: EngineInterface): Promise<string | null> {
   chirp($, (guest ?? pal).species)
 
   return line
+}
+
+/** Ends a focus: `isDue` when its time ran out, not when it was called off. */
+async function wake($: EngineInterface, isDue: boolean): Promise<void> {
+  mem.focus?.cancel()
+  mem.focus = null
+  mem.focusUntil = 0
+  await $.store.set('focusUntil', 0)
+
+  if (isQuiet() || !hasPal()) {
+    return
+  }
+
+  if (isDue) {
+    await say($, current(), `${current().name} stretches. Focus time is over.`)
+  }
+
+  if (!mem.isWorking) {
+    await begin($, 'play')
+  }
+}
+
+/** Ends a focus whose time has passed: a timer can sleep through its moment. */
+async function tidy($: EngineInterface): Promise<void> {
+  if (isFocused() && (await $.clock.now()) >= mem.focusUntil) {
+    await wake($, true)
+  }
+}
+
+/** Sets the timer that ends the focus under way. */
+async function watch($: EngineInterface): Promise<void> {
+  mem.focus?.cancel()
+  mem.focus = null
+
+  if (!isFocused()) {
+    return
+  }
+
+  const left = mem.focusUntil - (await $.clock.now())
+
+  if (left <= 0) {
+    await wake($, true)
+
+    return
+  }
+
+  mem.focus = $.clock.after(left, () => {
+    void wake($, true).catch(() => undefined)
+  })
 }
 
 /** Sets the timer for the next visit, where visits are on. */
@@ -736,7 +863,7 @@ async function configure(
   return done
 }
 
-function card(pal: Shown): string {
+function card(pal: Shown, now: number): string {
   const species = speciesOf(pal.species)
   const worn = accessoryOf(pal.level)
   const hatched =
@@ -759,7 +886,17 @@ function card(pal: Shown): string {
     '',
     ...hatched,
     `Level ${pal.level} (${pal.xp - floor}/${xpFor(pal.level + 1) - floor} to level ${pal.level + 1})`,
-    `Mood: ${pal.mood}${pal.mood === 'droopy' ? ' (a /pal pet would help)' : ''}`,
+    `Mood: ${pal.mood}${
+      pal.mood !== 'droopy'
+        ? ''
+        : isFailing()
+          ? ' (the tests here last failed; a /pal pet would help for a while)'
+          : ' (a /pal pet would help)'
+    }`,
+    `Shelf: ${shelfLine(mem.shelf) || 'empty so far (/pal shelf says what to look for)'}`,
+    ...(isFocused()
+      ? [`Focus: napping for another ${spanOf(mem.focusUntil - now)} (/pal focus off ends it)`]
+      : []),
     ...(worn === null ? [] : [`Wearing: a ${worn.name}`]),
     `Turns witnessed: ${mem.stats.turns}`,
     `Tool calls watched: ${mem.stats.tools} (${mem.stats.stumbles} went wrong)`,
@@ -813,7 +950,7 @@ export const register: Register = on => {
       description: hasPal()
         ? `Visit ${current().name}, your pal`
         : 'Hatch your pal',
-      argumentHint: '[pet | list | home | setup | choose | friend | action | hatch | place | name | here | scope | visits | sound | mute]',
+      argumentHint: '[pet | list | home | setup | shelf | focus | choose | friend | action | hatch | place | name | here | scope | visits | sound | mute]',
     })
 
     // The session goes on without the tool where it cannot be declared.
@@ -861,6 +998,7 @@ export const register: Register = on => {
     await show($)
     await begin($, 'play')
     await plan($)
+    await watch($)
 
     return next(e)
   })
@@ -886,6 +1024,8 @@ export const register: Register = on => {
       await load($)
       mem.hasStumbled = false
       mem.isWorking = true
+      mem.finds = []
+      await tidy($)
       await begin($, 'work')
     } catch {
       halt()
@@ -915,11 +1055,28 @@ export const register: Register = on => {
         mem.hasStumbled = true
       }
 
-      const text = reactionTo(
-        e.tool,
-        e.tool === 'Bash' ? e.command : undefined,
-        outcome,
-      )
+      const command = e.tool === 'Bash' ? e.command : undefined
+      let text = reactionTo(e.tool, command, outcome)
+
+      // A test run says how the project is doing, and a pal takes it to heart.
+      if (isTestRun(command) && outcome !== 'denied') {
+        if (outcome === 'error' && !isFailing()) {
+          mem.health[mem.cwd] = true
+          await $.store.set('health', mem.health)
+          await publish($)
+        } else if (outcome === 'ok' && isFailing()) {
+          delete mem.health[mem.cwd]
+          await $.store.set('health', mem.health)
+          mem.finds.push('bug')
+          text = '🎉 green again!'
+          await publish($)
+        }
+      }
+
+      if (isMerge(command) && outcome === 'ok') {
+        mem.finds.push('ribbon')
+        text = '🎉 merged!'
+      }
 
       if (text !== null) {
         await react($, text)
@@ -939,6 +1096,7 @@ export const register: Register = on => {
 
     await load($)
     mem.isWorking = false
+    await tidy($)
 
     if (!hasPal() || isAway()) {
       return next(e)
@@ -950,7 +1108,9 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const gained = XP.turn + mem.turnTools * XP.tool
     const ups: string[] = []
+    const finds = [...mem.finds]
 
+    mem.finds = []
     mem.turnTools = 0
 
     for (const pal of [current(), companion()]) {
@@ -969,7 +1129,22 @@ export const register: Register = on => {
 
       if (levelOf(grown.xp) > levelOf(pal.xp)) {
         ups.push(levelLine(grown, levelOf(grown.xp)))
+        finds.push('star')
       }
+
+      // The fifth clean turn in a row, and not each one after it.
+      if (pal.species === mem.active && streak === STREAK && pal.streak < STREAK) {
+        finds.push('feather')
+      }
+    }
+
+    if (!e.isAborted && e.durationMs > SLOW_TURN_MS && isFound(now, PEBBLE_ODDS)) {
+      finds.push('pebble')
+    }
+
+    if (finds.length > 0) {
+      mem.shelf = stock(mem.shelf, finds)
+      await $.store.set('shelf', mem.shelf)
     }
 
     // With two out, they take turns having the last word.
@@ -977,7 +1152,7 @@ export const register: Register = on => {
     const speaker =
       friend !== null && mem.stats.turns % 2 === 0 ? friend : current()
     const species = speciesOf(speaker.species)
-    const isDroopy = moodOf(speaker, now) === 'droopy'
+    const isDroopy = moodOf(speaker, now, isFailing()) === 'droopy'
 
     await keep($)
     await $.store.set('stats', mem.stats)
@@ -992,11 +1167,17 @@ export const register: Register = on => {
 
     const remark =
       isDroopy && mem.stats.turns % 2 === 1
-        ? pick(DROOPY, mem.stats.turns)
+        ? pick(isFailing() ? WORRIED : DROOPY, mem.stats.turns)
         : pick(lines, mem.stats.turns)
+    const icons = finds.map(id => keepsakeOf(id)?.icon ?? '').join('')
+    // A level reached is the news; else what was brought back; else the remark.
+    const news =
+      ups[0] !== undefined
+        ? `${ups[0]} ${icons}`
+        : (broughtLine(speaker.name, finds) ?? `${speaker.name}: ${remark}`)
 
     await publish($)
-    await say($, speaker, ups[0] ?? `${speaker.name}: ${remark}`)
+    await say($, speaker, news)
     chirp($, speaker.species)
     await begin($, 'play')
 
@@ -1021,7 +1202,7 @@ export const register: Register = on => {
         text: [
           `An egg wobbles... ${species.icon} ${species.name} the ${species.id} hatches!${isLucky(now) ? ' ✦ It is a shiny one!' : ''}`,
           '',
-          card(shown(current(), now)),
+          card(shown(current(), now), now),
         ].join('\n'),
       }
     }
@@ -1031,7 +1212,66 @@ export const register: Register = on => {
     const word = rest.join(' ')
 
     if (verb === '') {
-      return { text: card(shown(pal, await $.clock.now())) }
+      await tidy($)
+
+      const now = await $.clock.now()
+
+      return { text: card(shown(pal, now), now) }
+    }
+
+    if (verb === 'shelf') {
+      return {
+        text: [
+          ...KEEPSAKES.map(one => {
+            const count = mem.shelf[one.id] ?? 0
+
+            return count === 0
+              ? `   ·  not found yet: comes from ${one.from}`
+              : `${String(count).padStart(2)} ${one.icon} ${one.name}, from ${one.from}`
+          }),
+          '',
+          'Pals bring these back as they turn up. /pal home shows the shelf.',
+        ].join('\n'),
+      }
+    }
+
+    if (verb === 'focus') {
+      await tidy($)
+
+      const now = await $.clock.now()
+
+      if (word === '') {
+        return {
+          text: isFocused()
+            ? `Everyone is napping for another ${spanOf(mem.focusUntil - now)}. /pal focus off ends it.`
+            : 'Usage: /pal focus <minutes>|<n>h|off',
+        }
+      }
+
+      const asked = parseFocus(word)
+
+      if (asked === null) {
+        return { text: 'Usage: /pal focus <minutes>|<n>h|off, up to 8 hours' }
+      }
+
+      if (asked === 'off') {
+        if (!isFocused()) {
+          return { text: 'Nobody was napping.' }
+        }
+
+        await wake($, false)
+
+        return { text: `${pal.name} is up again.` }
+      }
+
+      mem.focusUntil = now + asked
+      await $.store.set('focusUntil', mem.focusUntil)
+      await watch($)
+      await show($)
+
+      return {
+        text: `Everyone settles down for a nap. No remarks, reactions, sounds or visits for ${spanOf(asked)}. /pal focus off ends it early.`,
+      }
     }
 
     if (verb === 'home') {
@@ -1720,6 +1960,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
+        {seen.shelf !== '' && <Text dimColor>Shelf: {seen.shelf}</Text>}
       </Box>
     )
   })

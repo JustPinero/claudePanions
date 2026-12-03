@@ -82,7 +82,7 @@ test('reaching a level is announced, and a bow is drawn above the pal', async ($
 
   const drawn = await texts($)
 
-  expect(drawn).toContain('Glintshell reached level 3 and earns a bow!')
+  expect(drawn).toContain('Glintshell reached level 3 and earns a bow! ⭐')
   expect(drawn).toContain('>8<')
   expect((await $.command.run(run(''))).text).toContain('Wearing: a bow')
 })
@@ -109,7 +109,7 @@ test('at level ten a pal takes its elder form, on the card and in the band', asy
 
   const drawn = await texts($)
 
-  expect(drawn).toContain('Glintshell reached level 10 and takes its elder form!')
+  expect(drawn).toContain('Glintshell reached level 10 and takes its elder form! ⭐')
   expect(drawn.some(text => text.includes('/@@ \\_|/'))).toBe(true)
   expect(drawn).toContain('\\W/')
 
