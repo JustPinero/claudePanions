@@ -1,4 +1,4 @@
-import type { Mood, Pal } from '../types'
+import type { Mood, Pal, Trait } from '../types'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -12,6 +12,24 @@ export const STREAK = 5
 export const SHINY_ODDS = 20
 /** The level a pal takes its elder form at. */
 export const ELDER = 10
+
+export const TRAITS: readonly Trait[] = ['chatty', 'playful', 'sleepy', 'lucky', 'shy']
+
+/** What each trait changes, as the card says it. */
+export const TRAIT_NOTES: Record<Trait, string> = {
+  chatty: 'what it says stays up twice as long',
+  playful: 'plays twice as long after a turn',
+  sleepy: 'nods off in half the time',
+  lucky: 'finds pebbles and leaves about twice as often',
+  shy: 'keeps its remarks to every other turn',
+}
+
+export const isTrait = (word: unknown): word is Trait =>
+  TRAITS.some(one => one === word)
+
+/** The trait a pal hatching at `seed` has. */
+export const traitAt = (seed: number): Trait =>
+  TRAITS[Math.floor(Math.abs(seed) / 17) % TRAITS.length] ?? 'chatty'
 
 export const XP = { tool: 1, turn: 5, pet: 10, petAgain: 1 } as const
 

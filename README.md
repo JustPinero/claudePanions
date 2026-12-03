@@ -54,6 +54,10 @@ Now and then a pal brings something back from a session and puts it on the shelf
 | 🪨 a smooth pebble | A long turn waited out, one time in three |
 | 🍃 a leaf | A stroll or a visit, one time in four |
 
+### They can speak for themselves
+
+After a turn a pal remarks on how it went, from a list of lines written for its species. `/pal voice on` has the pal write its own instead, in character with its personality, trait and mood. That is one small model call a turn, on your own usage, so it is off until you ask. The pal's own line shows first and is replaced when the written one arrives.
+
 ### They let you focus
 
 `/pal focus 25` sends everyone to nap for 25 minutes: no remarks, reactions, sounds or visits, and the band stays still. `1h` and `1h30m` work too, up to eight hours. When the time is up they stretch and come back, and `/pal focus off` ends it early. Turns still count while they sleep.
@@ -68,6 +72,18 @@ Everyone out earns experience: 5 for each turn, 1 for each tool call in it, and 
 | 5 | 400 | A hat `_n_` |
 | 8 | 1,225 | A crown `\W/` |
 | 10 | 2,025 | The elder form: a bigger drawing of the same pal |
+
+### Each has a nature
+
+Every pal hatches with one trait, shown on its card, and keeps it for life.
+
+| Trait | What it changes |
+| --- | --- |
+| chatty | What it says stays up twice as long |
+| playful | Plays twice as long after a turn |
+| sleepy | Nods off in half the time |
+| lucky | Finds pebbles and leaves about twice as often |
+| shy | Keeps its remarks to every other turn |
 
 ### Some are shiny
 
@@ -140,7 +156,7 @@ There are two packs. `/pal sound pack synth` (the default) is a chirp per specie
 | robot | Bleep | beep! |
 | dog | Biscuit | awoo~ |
 
-Each has its own colour, speed and voice, blinks or wiggles as it moves, and closes its eyes to sleep. The art is three rows tall, with a fourth above it once a pal has something to wear. Where the band is too short for that (two racing lanes need six rows) or the terminal too narrow, each pal is drawn in a single row instead.
+Each has its own colour, speed and voice, blinks or wiggles as it moves, and closes its eyes to sleep. The two drawn in profile, the snail and the duck, turn to face the way they are heading. The art is three rows tall, with a fourth above it once a pal has something to wear. Where the band is too short for that (two racing lanes need six rows) or the terminal too narrow, each pal is drawn in a single row instead.
 
 ## Install
 
@@ -164,6 +180,7 @@ claude plugin install claudepanions --marketplace JustPinero/claudePanions
 | `/pal home` | Opens a pane with everyone you have hatched |
 | `/pal shelf` | Lists the keepsakes your pals have brought back, and what the rest come from |
 | `/pal focus <minutes>` / `/pal focus off` | Sends everyone to nap in silence for a while, or wakes them |
+| `/pal voice on` / `/pal voice off` | Has pals write their remarks in character (a small model call each turn), or go back to their own lines |
 | `/pal pet` | Pets everyone who is out |
 | `/pal list` | Lists every species and which ones you have hatched |
 | `/pal hatch` | Hatches a new species picked by chance from those you do not have yet |
@@ -192,13 +209,19 @@ Below the prompt there is one line and no field, so a pal placed there crawls al
 
 Until you have one, an egg waits above the prompt. Type `/pal` and it hatches: a species picked for you by chance. After that, `/pal hatch` draws another at random and `/pal choose` lets you pick.
 
-Your roster, settings and counters are kept in the mod's own store, so they last between sessions. The mod reads no files but its own sounds and sends nothing anywhere. Remarks are picked from fixed lists, so the pals make no model calls of their own; the one time Claude is involved is `/pal setup`, which starts an ordinary turn in which Claude asks you its questions.
+## Privacy
+
+Your roster, settings and counters are kept in the mod's own store on your computer, so they last between sessions. Alongside them it keeps the folder paths of projects you have given a setting or whose tests last failed. The mod reads no files but its own sounds, and has no server of its own to send anything to.
+
+It looks at the name of each tool Claude calls and, for shell commands, at the command, to pick a reaction and to notice test runs and merges. None of that is stored or sent.
+
+By default it makes no model calls. Two things you can ask for do, through your own Claude Code session:
+
+- `/pal setup` starts an ordinary turn in which Claude asks you its questions.
+- `/pal voice on` makes one small call after each turn. It is sent the pal's name, species, personality, trait and mood, how many tools the turn used and whether it went well, badly, slowly or was stopped. It is sent nothing from your conversation or your files.
 
 ## Roadmap
 
-- Art that faces the way a pal is walking
-- Remarks written from each pal's personality
-- Traits at hatching, beyond shiny
 - Things for the pals in the home pane to do
 - Recorded voices for the dog, the duck and the coqui (public-domain or CC0 recordings wanted)
 
@@ -216,10 +239,11 @@ claude plugin test .         # run the tests in tests/
 | `hooks/grow.ts` | Levels, moods, shinies and reactions: the rules, with no engine in them |
 | `hooks/home.ts` | Where pals come out, visits and sound packs: the rules, with no engine in them |
 | `hooks/keeps.ts` | Keepsakes, what counts as a test run, and focus times: the rules, with no engine in them |
+| `hooks/voice.ts` | What a pal is asked when it writes its own remark, and how the reply is trimmed |
 | `hooks/sim.ts` | The play field: how each action moves the pals, one tick at a time |
 | `hooks/species.ts` | The species, their art (young, sad and elder) and their lines |
 | `sounds/` | One chirp per species, written by `scripts/make-sounds.py`; `sounds/real/` holds the recorded voices and their credits |
-| `scripts/` | The sound maker, and the two scripts that draw `docs/demo.gif` |
+| `scripts/` | The sound maker, the icon maker, and the two scripts that draw `docs/demo.gif` |
 | `types/index.d.ts` | The state the band and the pane draw from |
 
 To redraw the picture at the top (needs `bun` and Python with Pillow, on macOS):
@@ -229,6 +253,10 @@ bun scripts/demo.ts | python3 scripts/demo-gif.py docs/demo.gif
 ```
 
 The plugin API this uses is early access and can change between Claude Code releases.
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
