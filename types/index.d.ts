@@ -30,6 +30,8 @@ export type View = {
   roster: Shown[]
   place: Place
   isMuted: boolean
+  /** What the pals have brought back, in a line; empty for nothing yet. */
+  shelf: string
 }
 
 /** One pal on the play field. A ball below zero is one being carried. */

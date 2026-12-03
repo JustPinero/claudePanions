@@ -35,9 +35,28 @@ A pal reacts to each tool call beside the field: it peeks when a file is read, s
 | --- | --- | --- |
 | happy | Petted in the last hour, or five clean turns in a row | A heart now and then |
 | content | Otherwise | |
-| droopy | Nobody has petted them in three days | A sad face, and the odd sigh after a turn |
+| droopy | Nobody has petted them in three days, or the project's tests last failed | A sad face, and the odd sigh after a turn |
 
-`/pal pet` lifts a droopy pal at once.
+`/pal pet` lifts a droopy pal at once, for an hour.
+
+A pal takes its project to heart. When a test run fails, the pals of that project droop until a test run passes, and the run that turns things green again gets a cheer and a keepsake. Other projects' pals are not troubled by it. A test run is a shell command with a runner in it, such as `npm test`, `pytest` or `cargo test`.
+
+### They bring things back
+
+Now and then a pal brings something back from a session and puts it on the shelf, which shows on the card, in the home pane and with `/pal shelf`.
+
+| Keepsake | Comes from |
+| --- | --- |
+| 🐛 a bug in a jar | Tests going green after failing |
+| 🎀 a ribbon | A pull request merged with `gh pr merge` |
+| ⭐ a star | A level reached |
+| 🪶 a feather | Five clean turns in a row |
+| 🪨 a smooth pebble | A long turn waited out, one time in three |
+| 🍃 a leaf | A stroll or a visit, one time in four |
+
+### They let you focus
+
+`/pal focus 25` sends everyone to nap for 25 minutes: no remarks, reactions, sounds or visits, and the band stays still. `1h` and `1h30m` work too, up to eight hours. When the time is up they stretch and come back, and `/pal focus off` ends it early. Turns still count while they sleep.
 
 ### They grow
 
@@ -143,6 +162,8 @@ claude plugin install claudepanions --marketplace JustPinero/claudePanions
 | --- | --- |
 | `/pal` | The first time, hatches your pal. After that, shows your pal's card: name, level, mood, hatch date and what they have witnessed |
 | `/pal home` | Opens a pane with everyone you have hatched |
+| `/pal shelf` | Lists the keepsakes your pals have brought back, and what the rest come from |
+| `/pal focus <minutes>` / `/pal focus off` | Sends everyone to nap in silence for a while, or wakes them |
 | `/pal pet` | Pets everyone who is out |
 | `/pal list` | Lists every species and which ones you have hatched |
 | `/pal hatch` | Hatches a new species picked by chance from those you do not have yet |
@@ -180,8 +201,6 @@ Your roster, settings and counters are kept in the mod's own store, so they last
 - Traits at hatching, beyond shiny
 - Things for the pals in the home pane to do
 - Recorded voices for the dog, the duck and the coqui (public-domain or CC0 recordings wanted)
-- A pal's mood following the project: droopy while tests fail, glad at the first green run
-- Souvenirs brought back from a session, and a focus mode that sends everyone to nap
 
 ## Developing
 
@@ -196,6 +215,7 @@ claude plugin test .         # run the tests in tests/
 | `hooks/register.tsx` | The hooks, the `/pal` command, and the drawing of the band and the home pane |
 | `hooks/grow.ts` | Levels, moods, shinies and reactions: the rules, with no engine in them |
 | `hooks/home.ts` | Where pals come out, visits and sound packs: the rules, with no engine in them |
+| `hooks/keeps.ts` | Keepsakes, what counts as a test run, and focus times: the rules, with no engine in them |
 | `hooks/sim.ts` | The play field: how each action moves the pals, one tick at a time |
 | `hooks/species.ts` | The species, their art (young, sad and elder) and their lines |
 | `sounds/` | One chirp per species, written by `scripts/make-sounds.py`; `sounds/real/` holds the recorded voices and their credits |
