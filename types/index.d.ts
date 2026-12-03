@@ -1,5 +1,8 @@
 export type Mood = 'happy' | 'content' | 'droopy'
 
+/** What a pal is like from the day it hatches. */
+export type Trait = 'chatty' | 'playful' | 'sleepy' | 'lucky' | 'shy'
+
 /** One pal as the store keeps it. */
 export type Pal = {
   name: string
@@ -12,6 +15,7 @@ export type Pal = {
   /** Turns in a row that ended with nothing gone wrong. */
   streak: number
   isShiny: boolean
+  trait: Trait
 }
 
 /** A pal as it is drawn: the record, and what follows from it right now. */

@@ -50,6 +50,8 @@ export type Species = {
   /** The column what it wears sits at, where the middle would look wrong. */
   hat?: number
   elderHat?: number
+  /** The way the full-size art looks, where it is drawn in profile. */
+  faces?: 'left' | 'right'
   /** The one-row art, for a band too short or narrow for the big one: two frames facing right and two facing left, one width. */
   right: readonly [string, string]
   left: readonly [string, string]
@@ -63,6 +65,7 @@ export type Species = {
 export const SPECIES: readonly Species[] = [
   {
     id: 'snail',
+    faces: 'right',
     name: 'Shelby',
     personality:
       'A patient snail who reads every line twice and is in no hurry to tell you what it found.',
@@ -133,6 +136,7 @@ export const SPECIES: readonly Species[] = [
   },
   {
     id: 'duck',
+    faces: 'left',
     name: 'Quackson',
     personality:
       'A rubber duck who has heard every bug explained out loud and still listens kindly.',
@@ -370,6 +374,41 @@ export const formOf = (species: Species, isGrown = false): Form =>
 /** Cells across of a species' full-size art, which the field is laid out for. */
 export const widthOf = (species: Species, isGrown = false): number =>
   formOf(species, isGrown).a[0]?.length ?? species.right[0].length
+
+const TURNED: Record<string, string> = {
+  '(': ')',
+  ')': '(',
+  '<': '>',
+  '>': '<',
+  '[': ']',
+  ']': '[',
+  '{': '}',
+  '}': '{',
+  '/': '\\',
+  '\\': '/',
+}
+
+/** A row of art seen from the other side. */
+export const mirror = (row: string): string =>
+  [...row]
+    .reverse()
+    .map(char => TURNED[char] ?? char)
+    .join('')
+
+/**
+ * The rows turned to face the way a pal is heading. Art drawn head-on stays
+ * as it is; art in profile is mirrored when it would be walking backwards.
+ */
+export const facing = (
+  species: Species,
+  rows: readonly string[],
+  dir: 1 | -1,
+): readonly string[] => {
+  const isBackwards =
+    (species.faces === 'right' && dir === -1) || (species.faces === 'left' && dir === 1)
+
+  return isBackwards ? rows.map(mirror) : rows
+}
 
 /** Rows of the full-size art. */
 export const TALL = 3

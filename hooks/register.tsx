@@ -4,16 +4,19 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import type { Action, Pal, Place, Scene, Shown } from '../types'
 import {
   STREAK,
+  TRAIT_NOTES,
   XP,
   accessoryOf,
   isElder,
   isLoud,
   isLucky,
+  isTrait,
   levelOf,
   moodOf,
   petXp,
   reactionTo,
   rewardAt,
+  traitAt,
   wander,
   xpFor,
 } from './grow'
@@ -50,8 +53,10 @@ import {
 import type { Shelf } from './keeps'
 import { FIELD, REST, ZONE, advance, clamp, isHarmony, isSinging, seek, stage } from './sim'
 import type { Cast } from './sim'
-import { SPECIES, TALL, dressed, speciesOf } from './species'
+import { SPECIES, TALL, dressed, facing, speciesOf } from './species'
 import type { Frame, Species } from './species'
+import { voiceLine, voicePrompt } from './voice'
+import type { Went } from './voice'
 
 type Stats = { turns: number; tools: number; stumbles: number; pets: number }
 
@@ -85,14 +90,14 @@ const WORRIED = [
 const NOTES = ['♪', '♫', '♪♪', '♫'] as const
 const EGG = '🥚 An egg is waiting. Type /pal to hatch it.'
 const USAGE =
-  'Usage: /pal [pet | list | home | setup | shelf | focus <minutes>|off | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | here [on|off|<species>|shared] | scope all|chosen | visits off|rare|often | visit | sound on|off | sound pack real|synth | mute | unmute]'
+  'Usage: /pal [pet | list | home | setup | shelf | focus <minutes>|off | voice on|off | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | here [on|off|<species>|shared] | scope all|chosen | visits off|rare|often | visit | sound on|off | sound pack real|synth | mute | unmute]'
 /** The tool the model sets things up with, as the model calls it. */
 const TOOL = 'mcp__claudepanions__configure'
 
 type ActionChoice = Action | 'shuffle'
 
 const view = atom({ plugin: 'claudepanions', key: 'view' } as const, null, {
-  shape: 'view-5',
+  shape: 'view-6',
 })
 const scene = atom({ plugin: 'claudepanions', key: 'scene' } as const, REST, {
   shape: 'scene-4',
@@ -125,6 +130,8 @@ const mem: {
   /** When the focus under way ends; 0 for none. */
   focusUntil: number
   focus: Timer | null
+  /** Whether remarks are written in character, by a model call a turn. */
+  hasVoice: boolean
   friend: string | null
   action: ActionChoice
   stats: Stats
@@ -157,6 +164,7 @@ const mem: {
   finds: [],
   focusUntil: 0,
   focus: null,
+  hasVoice: false,
   friend: null,
   action: 'pace',
   stats: { ...NO_STATS },
@@ -195,6 +203,7 @@ const hatchling = (
   pettedAt: null,
   streak: 0,
   isShiny,
+  trait: traitAt(hatchedAt ?? 0),
 })
 
 const count = (value: unknown): number =>
@@ -221,6 +230,7 @@ const toPal = (value: unknown): Pal | null => {
   }
 
   const species = speciesOf(isSpecies(value.species) ? value.species : 'snail')
+  const hatchedAt = typeof value.hatchedAt === 'number' ? value.hatchedAt : null
 
   return {
     name: value.name.slice(0, 40),
@@ -229,11 +239,15 @@ const toPal = (value: unknown): Pal | null => {
       typeof value.personality === 'string'
         ? value.personality
         : species.personality,
-    hatchedAt: typeof value.hatchedAt === 'number' ? value.hatchedAt : null,
+    hatchedAt,
     xp: count(value.xp),
     pettedAt: typeof value.pettedAt === 'number' ? value.pettedAt : null,
     streak: count(value.streak),
     isShiny: value.isShiny === true,
+    // A pal from before traits gets the one its hatching would have given it.
+    trait: isTrait(value.trait)
+      ? value.trait
+      : traitAt(hatchedAt ?? value.name.length * 17),
   }
 }
 
@@ -277,6 +291,9 @@ const isAway = (): boolean => !isWelcome(mem.scope, mem.homes[mem.cwd])
 
 /** Whether nothing is to be drawn, said or played here. */
 const isQuiet = (): boolean => mem.isMuted || isAway()
+
+/** How much likelier a find is here: twice, where the pal out is a lucky one. */
+const luck = (): number => (current().trait === 'lucky' ? 2 : 1)
 
 /** Whether everyone is napping through a focus. */
 const isFocused = (): boolean => mem.focusUntil > 0
@@ -387,6 +404,7 @@ async function load($: EngineInterface): Promise<void> {
   }
 
   mem.focusUntil = typeof focusUntil === 'number' && focusUntil > 0 ? focusUntil : 0
+  mem.hasVoice = (await $.store.get('voice')) === true
 
   const kept = await $.store.get('roster')
   // A roster from before pals had records of their own has no experience in it.
@@ -522,7 +540,9 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
     return
   }
 
-  mem.playLeft = PLAY_TICKS
+  // A playful pal keeps at it twice as long; a sleepy one nods off in half the time.
+  mem.playLeft =
+    PLAY_TICKS * (pal.trait === 'playful' ? 2 : pal.trait === 'sleepy' ? 0.5 : 1)
   const act = actionNow()
 
   // What was said of a visit goes when the visit is cut short.
@@ -593,15 +613,18 @@ async function say(
 
   mem.settle?.cancel()
 
+  // What a chatty pal says stays up twice as long.
+  const stay = SETTLE_MS * (speaker.trait === 'chatty' ? 2 : 1)
+
   if (mem.place === 'below') {
     $.ui.status(`${speciesOf(speaker.species).icon} ${text}`)
-    mem.settle = $.clock.after(SETTLE_MS, () => restLine($))
+    mem.settle = $.clock.after(stay, () => restLine($))
 
     return
   }
 
   await update($, scene, (was): Scene => ({ ...was, line: text }))
-  mem.settle = $.clock.after(SETTLE_MS, () => {
+  mem.settle = $.clock.after(stay, () => {
     void update($, scene, (was): Scene => ({ ...was, line: null }))
   })
 }
@@ -629,7 +652,7 @@ async function visit($: EngineInterface): Promise<string | null> {
   const now = await $.clock.now()
   const guest = others[Math.floor(now / 1000) % Math.max(1, others.length)] ?? null
   // Now and then a leaf comes along.
-  const hasLeaf = isFound(now, LEAF_ODDS)
+  const hasLeaf = isFound(now, Math.ceil(LEAF_ODDS / luck()))
   const line =
     guest === null
       ? `${pal.name} wakes up for a stroll${hasLeaf ? ', and finds a leaf. 🍃' : '.'}`
@@ -893,6 +916,7 @@ function card(pal: Shown, now: number): string {
           ? ' (the tests here last failed; a /pal pet would help for a while)'
           : ' (a /pal pet would help)'
     }`,
+    `Trait: ${pal.trait} (${TRAIT_NOTES[pal.trait]})`,
     `Shelf: ${shelfLine(mem.shelf) || 'empty so far (/pal shelf says what to look for)'}`,
     ...(isFocused()
       ? [`Focus: napping for another ${spanOf(mem.focusUntil - now)} (/pal focus off ends it)`]
@@ -905,6 +929,7 @@ function card(pal: Shown, now: number): string {
     `While Claude works: ${mem.action}`,
     `Sounds: ${mem.hasSound ? `on, ${voices()}` : 'off'}`,
     `Visits: ${mem.visits}`,
+    `Remarks: ${mem.hasVoice ? 'written in character, by a small model call each turn (/pal voice off)' : 'from their own lines'}`,
     `${whereLine()}${mem.scope === 'chosen' ? ' · only chosen projects have pals' : ''}`,
     ...(others.length > 0 ? [`Also in your roster: ${others.join(', ')}`] : []),
     '',
@@ -950,7 +975,7 @@ export const register: Register = on => {
       description: hasPal()
         ? `Visit ${current().name}, your pal`
         : 'Hatch your pal',
-      argumentHint: '[pet | list | home | setup | shelf | focus | choose | friend | action | hatch | place | name | here | scope | visits | sound | mute]',
+      argumentHint: '[pet | list | home | setup | shelf | focus | voice | choose | friend | action | hatch | place | name | here | scope | visits | sound | mute]',
     })
 
     // The session goes on without the tool where it cannot be declared.
@@ -1106,7 +1131,8 @@ export const register: Register = on => {
 
     // Everyone out earns from the turn, and keeps or loses their streak by it.
     const now = await $.clock.now()
-    const gained = XP.turn + mem.turnTools * XP.tool
+    const calls = mem.turnTools
+    const gained = XP.turn + calls * XP.tool
     const ups: string[] = []
     const finds = [...mem.finds]
 
@@ -1138,7 +1164,9 @@ export const register: Register = on => {
       }
     }
 
-    if (!e.isAborted && e.durationMs > SLOW_TURN_MS && isFound(now, PEBBLE_ODDS)) {
+    const hasPebble = isFound(now, Math.ceil(PEBBLE_ODDS / luck()))
+
+    if (!e.isAborted && e.durationMs > SLOW_TURN_MS && hasPebble) {
       finds.push('pebble')
     }
 
@@ -1157,13 +1185,14 @@ export const register: Register = on => {
     await keep($)
     await $.store.set('stats', mem.stats)
 
-    const lines = e.isAborted
-      ? species.stopped
+    const went: Went = e.isAborted
+      ? 'stopped'
       : mem.hasStumbled
-        ? species.stumbled
+        ? 'stumbled'
         : e.durationMs > SLOW_TURN_MS
-          ? species.slow
-          : species.done
+          ? 'slow'
+          : 'done'
+    const lines = species[went]
 
     const remark =
       isDroopy && mem.stats.turns % 2 === 1
@@ -1176,8 +1205,44 @@ export const register: Register = on => {
         ? `${ups[0]} ${icons}`
         : (broughtLine(speaker.name, finds) ?? `${speaker.name}: ${remark}`)
 
+    const hasNews = ups[0] !== undefined || finds.length > 0
+    // A shy pal keeps its remarks to every other turn it would speak on.
+    const isHolding =
+      speaker.trait === 'shy' &&
+      !hasNews &&
+      Math.floor(mem.stats.turns / (friend === null ? 1 : 2)) % 2 === 0
+
     await publish($)
-    await say($, speaker, news)
+
+    if (isHolding) {
+      mem.settle?.cancel()
+      await update($, scene, (was): Scene => ({ ...was, line: null }))
+    } else {
+      await say($, speaker, news)
+    }
+
+    // In character: the pal's own line stands until the written one arrives,
+    // and for good where it does not or the next turn has begun.
+    if (mem.hasVoice && !hasNews && !isHolding && !isHushed()) {
+      const turn = mem.stats.turns
+
+      void $.model
+        .complete({
+          model: 'haiku',
+          prompt: voicePrompt({ ...speaker, mood: moodOf(speaker, now, isFailing()) }, went, calls),
+          maxTokens: 60,
+          timeoutMs: 15_000,
+        })
+        .then(async reply => {
+          const line = reply.isAnswered ? voiceLine(reply.text) : null
+
+          if (line !== null && mem.stats.turns === turn && !mem.isWorking) {
+            await say($, speaker, `${speaker.name}: ${line}`)
+          }
+        })
+        .catch(() => undefined)
+    }
+
     chirp($, speaker.species)
     await begin($, 'play')
 
@@ -1217,6 +1282,21 @@ export const register: Register = on => {
       const now = await $.clock.now()
 
       return { text: card(shown(pal, now), now) }
+    }
+
+    if (verb === 'voice') {
+      if (word !== 'on' && word !== 'off') {
+        return { text: 'Usage: /pal voice on|off' }
+      }
+
+      mem.hasVoice = word === 'on'
+      await $.store.set('voice', mem.hasVoice)
+
+      return {
+        text: mem.hasVoice
+          ? `${pal.name} will speak for themselves after each turn. That is one small model call a turn, on your usage; it is sent the pal's description and how the turn went, and nothing from your conversation. /pal voice off stops it.`
+          : `${pal.name} goes back to their own lines, and makes no model calls.`,
+      }
     }
 
     if (verb === 'shelf') {
@@ -1693,8 +1773,11 @@ export const register: Register = on => {
           : isBeat
             ? 'a'
             : 'b'
+      // Awake, art in profile turns to face the way the pal is heading.
       const drawn = isBig
-        ? dressed(species, pal.level, frame, hatRows === 1)
+        ? isAsleep
+          ? dressed(species, pal.level, frame, hatRows === 1)
+          : facing(species, dressed(species, pal.level, frame, hatRows === 1), actor.dir)
         : [isAsleep ? mini[1] : mini[isBeat ? 0 : 1]]
       const width = drawn[0]?.length ?? 0
       const isHidden = hiding !== null && hiding.isHidden && hiding.hider === i
@@ -1743,12 +1826,19 @@ export const register: Register = on => {
         ? undefined
         : seen.roster.find(pal => pal.species === now.guest?.who)
     const guestKind = visitor === undefined ? undefined : speciesOf(visitor.species)
+    // In from the far side heading left, and back out the way it came.
+    const isGuestLeaving =
+      now.guest !== null && now.tick - now.guest.since >= VISIT_TICKS / 2
     const guestArt =
       visitor === undefined || guestKind === undefined
         ? []
         : isBig
-          ? dressed(guestKind, visitor.level, isBeat ? 'a' : 'b', hatRows === 1)
-          : [guestKind.left[isBeat ? 0 : 1]]
+          ? facing(
+              guestKind,
+              dressed(guestKind, visitor.level, isBeat ? 'a' : 'b', hatRows === 1),
+              isGuestLeaving ? 1 : -1,
+            )
+          : [(isGuestLeaving ? guestKind.right : guestKind.left)[isBeat ? 0 : 1]]
     const guestWidth = guestArt[0]?.length ?? 0
     const hasNames = names.length <= room - (visitor === undefined ? 0 : ZONE)
     const free = room - (hasNames ? names.length : short.length)

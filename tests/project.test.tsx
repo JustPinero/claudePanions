@@ -113,7 +113,8 @@ test('a long turn now and then leaves a pebble, and a stroll a leaf', async ($, 
   await $.turn.complete({ ...TURN, durationMs: 200_000 })
   expect(world.stored.shelf).toBeUndefined()
 
-  world.now = 22
+  // Glintshell is a lucky one: a pebble every other long turn or so.
+  world.now = 11
   await $.prompt.submit(PROMPT)
   await $.turn.complete({ ...TURN, durationMs: 200_000 })
   expect(world.stored.shelf).toEqual({ pebble: 1 })
