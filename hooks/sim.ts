@@ -27,6 +27,7 @@ export const REST: Scene = {
   wins: [0],
   line: null,
   react: null,
+  guest: null,
 }
 
 export const zoneOf = (count: number): number => (count > 1 ? ZONE : FIELD)
@@ -58,6 +59,7 @@ export const stage = (
     note: null,
     wins: actors.map(() => 0),
     react: null,
+    guest: null,
   }
 }
 

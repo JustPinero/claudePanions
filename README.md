@@ -54,9 +54,41 @@ Everyone out earns experience: 5 for each turn, 1 for each tool call in it, and 
 
 One hatch in twenty is shiny: drawn in a colour of its own, with a sparkle, and marked ✦ on its card and in the list.
 
+### They drop by
+
+Between turns the band is asleep. Now and then a pal starts itself up: someone from your roster who is not out walks on, says hello and leaves, or, if nobody else has hatched yet, your pal wakes for a stroll.
+
+| Setting | How often |
+| --- | --- |
+| `/pal visits rare` | Every 15 to 30 minutes (the default) |
+| `/pal visits often` | Every 4 to 8 minutes |
+| `/pal visits off` | Never |
+
+`/pal visit` calls one now. Nobody visits while Claude is working, while the pals are muted, or below the prompt.
+
+### They know where they live
+
+By default your pals come out in every project. You can change that for one project or for all of them, and give a project a pal of its own.
+
+| Command | What it does |
+| --- | --- |
+| `/pal here off` / `/pal here on` | Keeps pals out of the project you are in, or lets them back |
+| `/pal scope chosen` | Pals come out only in projects turned on with `/pal here on` |
+| `/pal scope all` | Pals come out everywhere not turned off (the default) |
+| `/pal here <species>` | Gives this project its own pal, hatching it if needed |
+| `/pal here shared` | Returns this project to the pal the others use |
+
+A project is the folder the session was started in. Where pals stay away nothing is drawn, said or played, and nobody earns experience. In a project with its own pal, `/pal choose` changes that project's pal and leaves the shared one alone.
+
+`/pal setup` does all of this as a conversation: Claude asks where pals should come out, whether this project gets its own, how often they visit and what they sound like, and then applies your answers through a tool the mod provides (`configure`).
+
 ### Sounds and a home
 
-`/pal sound on` gives each species a short chirp when a turn ends. Sounds are off until you ask, and need macOS. `/pal home` opens a pane beside the chat where everyone you have hatched wanders about, with their level and mood.
+`/pal sound on` gives each species a short sound when a turn ends and when someone drops by. Sounds are off until you ask, and need macOS.
+
+There are two packs. `/pal sound pack synth` (the default) is a chirp per species, made by `scripts/make-sounds.py`. `/pal sound pack real` uses recordings of real animals where the mod has one, which so far is the cat and the owl; everyone else keeps their chirp. Every recording is in the public domain or under CC0, and `sounds/real/CREDITS.md` names each source.
+
+`/pal home` opens a pane beside the chat where everyone you have hatched wanders about, with their level and mood.
 
 ## Species
 
@@ -121,7 +153,14 @@ claude plugin install claudepanions --marketplace JustPinero/claudePanions
 | `/pal place above` | Plays in the band above the prompt (the default) |
 | `/pal place below` | Sits in the status line below the prompt instead |
 | `/pal name <new name>` | Renames your pal |
-| `/pal sound on` / `/pal sound off` | Turns the end-of-turn chirp on or off |
+| `/pal sound on` / `/pal sound off` | Turns sounds on or off |
+| `/pal sound pack real\|synth` | Recorded animal voices where there is one, or the made chirps |
+| `/pal visits off\|rare\|often` | How often someone wakes up or drops by between turns |
+| `/pal visit` | Calls a visit now |
+| `/pal here on\|off` | Lets pals into the project you are in, or keeps them out |
+| `/pal here <species>` / `/pal here shared` | Gives this project a pal of its own, or returns it to the shared one |
+| `/pal scope all\|chosen` | Pals in every project, or only in the ones turned on |
+| `/pal setup` | Has Claude ask you about all of the above and set it up |
 | `/pal mute` / `/pal unmute` | Hides them, or brings them back |
 
 Everyone you hatch stays in your roster with their own name, so choosing another never loses one. Choosing your current friend as your pal swaps the two.
@@ -132,7 +171,7 @@ Below the prompt there is one line and no field, so a pal placed there crawls al
 
 Until you have one, an egg waits above the prompt. Type `/pal` and it hatches: a species picked for you by chance. After that, `/pal hatch` draws another at random and `/pal choose` lets you pick.
 
-Your roster, settings and counters are kept in the mod's own store, so they last between sessions. The mod reads no files but its own sounds and sends nothing anywhere, and remarks are picked from fixed lists, so it makes no model calls.
+Your roster, settings and counters are kept in the mod's own store, so they last between sessions. The mod reads no files but its own sounds and sends nothing anywhere. Remarks are picked from fixed lists, so the pals make no model calls of their own; the one time Claude is involved is `/pal setup`, which starts an ordinary turn in which Claude asks you its questions.
 
 ## Roadmap
 
@@ -140,6 +179,9 @@ Your roster, settings and counters are kept in the mod's own store, so they last
 - Remarks written from each pal's personality
 - Traits at hatching, beyond shiny
 - Things for the pals in the home pane to do
+- Recorded voices for the dog, the duck and the coqui (public-domain or CC0 recordings wanted)
+- A pal's mood following the project: droopy while tests fail, glad at the first green run
+- Souvenirs brought back from a session, and a focus mode that sends everyone to nap
 
 ## Developing
 
@@ -153,9 +195,10 @@ claude plugin test .         # run the tests in tests/
 | --- | --- |
 | `hooks/register.tsx` | The hooks, the `/pal` command, and the drawing of the band and the home pane |
 | `hooks/grow.ts` | Levels, moods, shinies and reactions: the rules, with no engine in them |
+| `hooks/home.ts` | Where pals come out, visits and sound packs: the rules, with no engine in them |
 | `hooks/sim.ts` | The play field: how each action moves the pals, one tick at a time |
 | `hooks/species.ts` | The species, their art (young, sad and elder) and their lines |
-| `sounds/` | One chirp per species, written by `scripts/make-sounds.py` |
+| `sounds/` | One chirp per species, written by `scripts/make-sounds.py`; `sounds/real/` holds the recorded voices and their credits |
 | `scripts/` | The sound maker, and the two scripts that draw `docs/demo.gif` |
 | `types/index.d.ts` | The state the band and the pane draw from |
 
