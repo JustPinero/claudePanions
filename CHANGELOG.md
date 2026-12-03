@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Pastimes in the home pane: pals nap, watch a butterfly and play with the keepsakes on the shelf, in a round that follows each one's trait.
+
 ## 1.3.0
 
 - Traits: every pal hatches chatty, playful, sleepy, lucky or shy, and each changes one small thing about how it behaves.

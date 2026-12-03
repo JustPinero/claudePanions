@@ -187,3 +187,28 @@ test('shuffle now takes in fetch and hiding too', async ($, on) => {
     'Glintshell will race, sing, dance, fetch or hide, a different one each turn, while Claude works.',
   )
 })
+
+test('pals at home nap and play with what is on the shelf', async ($, on) => {
+  engine(on, null, 0, {
+    roster: {
+      snail: { ...TWO.roster.snail, trait: 'sleepy' },
+      cat: { ...TWO.roster.cat, trait: 'chatty' },
+    },
+    active: 'snail',
+    friend: 'cat',
+    shelf: { ribbon: 2 },
+  })
+
+  await $.session.start(START)
+
+  const ui = await $.ui.mount(PANE)
+  const rows = (await ui.findAll({ type: 'Text' })).map(row => row.text ?? '')
+
+  await ui.unmount()
+
+  expect(rows).toContain('🐌 Glintshell · level 1 · content · napping · out with you')
+  expect(rows).toContain(' z')
+  expect(rows).toContain('🐈 Semicolon · level 1 · content · playing with 🎀 · out with you')
+  expect(rows).toContain('🎀')
+  expect(rows).toContain('Shelf: 🎀×2')
+})

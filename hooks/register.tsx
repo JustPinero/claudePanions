@@ -34,6 +34,7 @@ import {
   toHomes,
   visitGap,
 } from './home'
+import { BUTTERFLY, pastimeNote, pastimeOf, poseOf, toyOf, toysOf } from './pastime'
 import type { Home, Homes, Pack, Scope, Visits } from './home'
 import {
   KEEPSAKES,
@@ -2013,37 +2014,59 @@ export const register: Register = on => {
 
     const now = await read($, scene)
     const isAsleep = now.mode === 'sleep'
+    const toys = toysOf(seen.shelf)
 
     return (
       <Box flexDirection="column">
         {seen.roster.map((pal, i) => {
           const species = speciesOf(pal.species)
-          const frame: Frame = isAsleep
-            ? 'sleep'
-            : pal.mood === 'droopy'
-              ? 'sad'
-              : (now.tick + i) % 2 === 0
-                ? 'a'
-                : 'b'
-          const art = dressed(species, pal.level, frame, true)
-          const width = art[0]?.length ?? 0
+          const width = dressed(species, pal.level, 'a', true)[0]?.length ?? 0
           const max = Math.min(e.props.bodyColumns - width - 2, 24)
-          const x = isAsleep ? 0 : wander(now.tick, i, max)
+          const pastime = isAsleep
+            ? 'wander'
+            : pastimeOf(pal.trait, pal.mood, now.tick, i, toys.length > 0, max)
+          const toy = pastime === 'play' ? toyOf(toys, now.tick, i) : null
+          const pose = poseOf(pastime, now.tick, i, max, width)
+          const frame: Frame =
+            isAsleep || pastime === 'nap'
+              ? 'sleep'
+              : pal.mood === 'droopy'
+                ? 'sad'
+                : (now.tick + i) % 2 === 0
+                  ? 'a'
+                  : 'b'
+          const art = dressed(species, pal.level, frame, true)
+          const x = isAsleep ? 0 : pose.x
+          const note = isAsleep ? '' : pastimeNote(pastime, toy)
           const isOut =
             pal.species === seen.pal?.species || pal.species === seen.friend?.species
 
           return (
             <Box flexDirection="column">
-              {art.map(row => (
-                <Box marginLeft={x + row.length - row.trimStart().length}>
-                  <Text color={pal.isShiny ? species.shine : species.color}>
-                    {inked(row)}
-                  </Text>
+              {pose.flutter !== null && (
+                <Box marginLeft={pose.flutter}>
+                  <Text>{BUTTERFLY}</Text>
+                </Box>
+              )}
+              {art.map((row, r) => (
+                <Box>
+                  <Box marginLeft={x + row.length - row.trimStart().length}>
+                    <Text color={pal.isShiny ? species.shine : species.color}>
+                      {inked(row)}
+                    </Text>
+                  </Box>
+                  {r === 1 && pose.snore !== '' && <Text dimColor>{pose.snore}</Text>}
+                  {r === art.length - 1 && toy !== null && pose.toyGap !== null && (
+                    <Box marginLeft={pose.toyGap + row.length - row.trimEnd().length}>
+                      <Text>{toy}</Text>
+                    </Box>
+                  )}
                 </Box>
               ))}
               <Text dimColor>
                 {species.icon} {pal.name}
                 {pal.isShiny ? ' ✦' : ''} · level {pal.level} · {pal.mood}
+                {note === '' ? '' : ` · ${note}`}
                 {isOut ? ' · out with you' : ''}
               </Text>
               <Text> </Text>

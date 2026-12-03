@@ -123,7 +123,7 @@ A project is the folder the session was started in. Where pals stay away nothing
 
 There are two packs. `/pal sound pack synth` (the default) is a chirp per species, made by `scripts/make-sounds.py`. `/pal sound pack real` uses recordings of real animals where the mod has one, which so far is the cat and the owl; everyone else keeps their chirp. Every recording is in the public domain or under CC0, and `sounds/real/CREDITS.md` names each source.
 
-`/pal home` opens a pane beside the chat where everyone you have hatched wanders about, with their level and mood.
+`/pal home` opens a pane beside the chat where everyone you have hatched spends their time, with their level and mood. While the pals are awake they take turns wandering, napping, watching a butterfly and playing with whatever is on the shelf. Each pal's trait sets its round: a sleepy one naps more and a playful one plays more.
 
 ## Species
 
@@ -222,7 +222,6 @@ By default it makes no model calls. Two things you can ask for do, through your 
 
 ## Roadmap
 
-- Things for the pals in the home pane to do
 - Recorded voices for the dog, the duck and the coqui (public-domain or CC0 recordings wanted)
 
 ## Developing
