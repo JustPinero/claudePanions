@@ -17,6 +17,20 @@ import {
   xpFor,
 } from './grow'
 import type { Outcome } from './grow'
+import {
+  RECORDED,
+  VISIT_TICKS,
+  clipOf,
+  dropIn,
+  isPack,
+  isScope,
+  isVisits,
+  isWelcome,
+  placeName,
+  toHomes,
+  visitGap,
+} from './home'
+import type { Home, Homes, Pack, Scope, Visits } from './home'
 import { FIELD, REST, ZONE, advance, clamp, isHarmony, isSinging, seek, stage } from './sim'
 import type { Cast } from './sim'
 import { SPECIES, TALL, dressed, speciesOf } from './species'
@@ -38,6 +52,8 @@ const REACT_MS = 2500
 /** The least time between two quiet reactions, so a burst of calls does not flicker. */
 const REACT_GAP_MS = 1500
 const HOME = 'pal-home'
+/** How long after /pal setup its questions go to Claude. */
+const SETUP_MS = 50
 const BUSH = ',;%;,'
 const ACTIONS = ['pace', 'race', 'sing', 'dance', 'fetch', 'nap', 'hide'] as const
 const SHUFFLED = ['race', 'sing', 'dance', 'fetch', 'hide'] as const
@@ -48,7 +64,9 @@ const DROOPY = [
 const NOTES = ['♪', '♫', '♪♪', '♫'] as const
 const EGG = '🥚 An egg is waiting. Type /pal to hatch it.'
 const USAGE =
-  'Usage: /pal [pet | list | home | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | sound on|off | mute | unmute]'
+  'Usage: /pal [pet | list | home | setup | choose <species> | friend <species>|none | action pace|race|sing|dance|fetch|nap|hide|shuffle | hatch | place above|below | name <new name> | here [on|off|<species>|shared] | scope all|chosen | visits off|rare|often | visit | sound on|off | sound pack real|synth | mute | unmute]'
+/** The tool the model sets things up with, as the model calls it. */
+const TOOL = 'mcp__claudepanions__configure'
 
 type ActionChoice = Action | 'shuffle'
 
@@ -56,14 +74,28 @@ const view = atom({ plugin: 'claudepanions', key: 'view' } as const, null, {
   shape: 'view-4',
 })
 const scene = atom({ plugin: 'claudepanions', key: 'scene' } as const, REST, {
-  shape: 'scene-3',
+  shape: 'scene-4',
 })
 
 // Module variables start over at a reload; what must last is in $.store.
 const mem: {
   isLoaded: boolean
   roster: Record<string, Pal>
+  /** The project the session runs in. */
+  cwd: string
+  /** The pal out wherever a project has none of its own. */
+  base: string
+  /** The pal out here: the project's own, else the shared one. */
   active: string
+  scope: Scope
+  homes: Homes
+  visits: Visits
+  pack: Pack
+  /** Whether a turn of the person's is running. */
+  isWorking: boolean
+  /** Whether the line under the field is a visit's. */
+  isVisiting: boolean
+  visit: Timer | null
   friend: string | null
   action: ActionChoice
   stats: Stats
@@ -81,7 +113,16 @@ const mem: {
 } = {
   isLoaded: false,
   roster: {},
+  cwd: '',
+  base: 'snail',
   active: 'snail',
+  scope: 'all',
+  homes: {},
+  visits: 'rare',
+  pack: 'synth',
+  isWorking: false,
+  isVisiting: false,
+  visit: null,
   friend: null,
   action: 'pace',
   stats: { ...NO_STATS },
@@ -191,6 +232,33 @@ const toStats = (value: unknown): Stats => {
   return stats
 }
 
+/** What this project says for itself. */
+const here = (): Home => mem.homes[mem.cwd] ?? {}
+
+/** Whether pals keep out of this project. */
+const isAway = (): boolean => !isWelcome(mem.scope, mem.homes[mem.cwd])
+
+/** Whether nothing is to be drawn, said or played here. */
+const isQuiet = (): boolean => mem.isMuted || isAway()
+
+/** Works out who is out here: the project's own pal, else the shared one. */
+function resolve(): void {
+  const own = here().pal
+
+  mem.active = own !== undefined && mem.roster[own] !== undefined ? own : mem.base
+}
+
+/** Puts a species out here: as this project's pal where it has one, else as the shared one. */
+function putOut(species: string): void {
+  if (here().pal === undefined) {
+    mem.base = species
+  } else {
+    mem.homes[mem.cwd] = { ...here(), pal: species }
+  }
+
+  resolve()
+}
+
 /** Whether anyone has hatched: until the first /pal, nobody has. */
 const hasPal = (): boolean => mem.roster[mem.active] !== undefined
 
@@ -237,8 +305,9 @@ async function draw($: EngineInterface): Promise<Species> {
 
 async function keep($: EngineInterface): Promise<void> {
   await $.store.set('roster', mem.roster)
-  await $.store.set('active', mem.active)
+  await $.store.set('active', mem.base)
   await $.store.set('friend', mem.friend)
+  await $.store.set('homes', mem.homes)
 }
 
 async function load($: EngineInterface): Promise<void> {
@@ -250,6 +319,15 @@ async function load($: EngineInterface): Promise<void> {
   mem.isMuted = (await $.store.get('isMuted')) === true
   mem.place = (await $.store.get('place')) === 'below' ? 'below' : 'above'
   mem.hasSound = (await $.store.get('sound')) === true
+
+  const scope = await $.store.get('scope')
+  const visits = await $.store.get('visits')
+  const pack = await $.store.get('pack')
+
+  mem.scope = isScope(scope) ? scope : 'all'
+  mem.visits = isVisits(visits) ? visits : 'rare'
+  mem.pack = isPack(pack) ? pack : 'synth'
+  mem.homes = toHomes(await $.store.get('homes'), isSpecies)
 
   const kept = await $.store.get('roster')
   // A roster from before pals had records of their own has no experience in it.
@@ -266,7 +344,7 @@ async function load($: EngineInterface): Promise<void> {
   mem.action = action === 'shuffle' || isAction(action) ? action : 'pace'
 
   if (isSpecies(active) && mem.roster[active] !== undefined) {
-    mem.active = active
+    mem.base = active
   } else {
     // A pal 0.1 kept under its own key moves into the roster. With neither,
     // nobody is out yet: the first /pal hatches one by chance.
@@ -274,18 +352,18 @@ async function load($: EngineInterface): Promise<void> {
 
     if (first !== null) {
       mem.roster[first.species] = first
-      mem.active = first.species
+      mem.base = first.species
       isOld = true
     }
   }
 
-  const pal = mem.roster[mem.active]
+  const pal = mem.roster[mem.base]
 
   // What the pal out then had witnessed becomes its experience.
   if (isOld && pal !== undefined) {
     const { turns, tools, pets } = mem.stats
 
-    mem.roster[mem.active] = {
+    mem.roster[mem.base] = {
       ...pal,
       xp: pal.xp + turns * XP.turn + tools * XP.tool + pets * XP.pet,
     }
@@ -293,9 +371,10 @@ async function load($: EngineInterface): Promise<void> {
   }
 
   mem.friend =
-    isSpecies(friend) && friend !== mem.active && mem.roster[friend] !== undefined
+    isSpecies(friend) && friend !== mem.base && mem.roster[friend] !== undefined
       ? friend
       : null
+  resolve()
   mem.isLoaded = true
 }
 
@@ -312,7 +391,7 @@ function track(pal: Pal): string {
 
 function restLine($: EngineInterface): void {
   const pal = current()
-  const isShown = !mem.isMuted && mem.place === 'below'
+  const isShown = !isQuiet() && mem.place === 'below'
   const line = hasPal() ? `${icons()} ${pal.name}` : EGG
 
   $.ui.status(isShown ? line : undefined)
@@ -332,7 +411,7 @@ async function publish($: EngineInterface): Promise<void> {
       return pal === undefined ? [] : [shown(pal, now)]
     }),
     place: mem.place,
-    isMuted: mem.isMuted,
+    isMuted: isQuiet(),
   }))
 }
 
@@ -353,7 +432,7 @@ async function show($: EngineInterface): Promise<void> {
 async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
   halt()
 
-  if (mem.isMuted || !hasPal()) {
+  if (isQuiet() || !hasPal()) {
     return
   }
 
@@ -376,7 +455,12 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
   mem.playLeft = PLAY_TICKS
   const act = actionNow()
 
-  await update($, scene, (was): Scene => stage(was, mode, act, out.length))
+  // What was said of a visit goes when the visit is cut short.
+  await update($, scene, (was): Scene => ({
+    ...stage(was, mode, act, out.length),
+    line: was.guest !== null || mem.isVisiting ? null : was.line,
+  }))
+  mem.isVisiting = false
   mem.anim = $.clock.every(mode === 'work' ? WORK_MS : PLAY_MS, () => {
     if (mode === 'play') {
       mem.playLeft -= 1
@@ -395,7 +479,7 @@ async function begin($: EngineInterface, mode: 'work' | 'play'): Promise<void> {
 
 /** Shows what a pal makes of a tool call beside the field, for a moment. */
 async function react($: EngineInterface, text: string): Promise<void> {
-  if (mem.isMuted || mem.place !== 'above' || !hasPal()) {
+  if (isQuiet() || mem.place !== 'above' || !hasPal()) {
     return
   }
 
@@ -418,12 +502,12 @@ async function react($: EngineInterface, text: string): Promise<void> {
 
 /** Plays a species' chirp, where the person turned sounds on. */
 function chirp($: EngineInterface, species: string): void {
-  if (!mem.hasSound || mem.isMuted) {
+  if (!mem.hasSound || isQuiet()) {
     return
   }
 
   void $.audio
-    .play({ asset: `sounds/${species}.wav` }, { gain: 0.5 })
+    .play({ asset: clipOf(species, mem.pack) }, { gain: 0.5 })
     .catch(() => undefined)
 }
 
@@ -433,7 +517,7 @@ async function say(
   speaker: Pal,
   text: string,
 ): Promise<void> {
-  if (mem.isMuted) {
+  if (isQuiet()) {
     return
   }
 
@@ -450,6 +534,206 @@ async function say(
   mem.settle = $.clock.after(SETTLE_MS, () => {
     void update($, scene, (was): Scene => ({ ...was, line: null }))
   })
+}
+
+/**
+ * A visit: someone from the roster who is not out drops by, or with nobody
+ * else hatched the pals out wake and play. Resolves to what was said of it,
+ * or null where no visit could be paid.
+ */
+async function visit($: EngineInterface): Promise<string | null> {
+  if (isQuiet() || !hasPal() || mem.place !== 'above' || mem.isWorking) {
+    return null
+  }
+
+  halt()
+
+  const out = cast()
+  const pal = current()
+  const others = SPECIES.flatMap(one => {
+    const other = mem.roster[one.id]
+    const isOut = one.id === mem.active || one.id === companion()?.species
+
+    return other === undefined || isOut ? [] : [other]
+  })
+  const now = await $.clock.now()
+  const guest = others[Math.floor(now / 1000) % Math.max(1, others.length)] ?? null
+  const line =
+    guest === null
+      ? `${pal.name} wakes up for a stroll.`
+      : `${guest.name} drops by to say hello.`
+
+  mem.playLeft = VISIT_TICKS
+  mem.isVisiting = true
+  mem.settle?.cancel()
+  mem.settle = null
+  await update($, scene, (was): Scene => ({
+    ...stage(was, 'play', was.act, out.length),
+    guest: guest === null ? null : { who: guest.species, since: was.tick },
+    line,
+  }))
+  mem.anim = $.clock.every(PLAY_MS, () => {
+    mem.playLeft -= 1
+
+    if (mem.playLeft <= 0) {
+      halt()
+      mem.isVisiting = false
+      void update($, scene, (was): Scene => ({
+        ...was,
+        mode: 'sleep',
+        guest: null,
+        line: null,
+      }))
+
+      return
+    }
+
+    void update($, scene, (was): Scene => advance(was, out))
+  })
+  chirp($, (guest ?? pal).species)
+
+  return line
+}
+
+/** Sets the timer for the next visit, where visits are on. */
+async function plan($: EngineInterface): Promise<void> {
+  mem.visit?.cancel()
+  mem.visit = null
+
+  if (mem.visits === 'off') {
+    return
+  }
+
+  const gap = visitGap(mem.visits, await $.clock.now())
+
+  mem.visit = $.clock.after(gap, () => {
+    // A pal that is up and about, or a turn under way, is left alone.
+    const isIdle = mem.anim === null && !mem.isWorking
+
+    void (isIdle ? visit($) : Promise.resolve(null))
+      .catch(() => null)
+      .then(() => plan($))
+      .catch(() => undefined)
+  })
+}
+
+/** Comes out or goes away after a change to where pals are welcome. */
+async function arrive($: EngineInterface): Promise<void> {
+  await show($)
+
+  if (!isQuiet()) {
+    await begin($, 'play')
+  }
+}
+
+const whereLine = (): string => {
+  const name = placeName(mem.cwd)
+  const own = here().pal
+  const who = own === undefined ? '' : `, with ${mem.roster[own]?.name ?? own} as its own pal`
+
+  return isAway()
+    ? `Here (${name}): pals stay away (/pal here on)`
+    : `Here (${name}): pals come out${who}`
+}
+
+const voices = (): string =>
+  mem.pack === 'real'
+    ? `recorded animals (${RECORDED.join(', ')}; the rest chirp)`
+    : 'chirps'
+
+/** What /pal setup asks the model to do, with how things stand now. */
+const setupPrompt = (): string =>
+  [
+    'Help me set up my claudePanions pals. Ask me the questions below one at a time, briefly (with your question tool if you have one), then call the ' +
+      `${TOOL} tool once with my answers (load it through ToolSearch first if it is deferred), and tell me in a line or two what you set.`,
+    '',
+    `1. Where should pals come out: in every project, or only in the ones I choose? This project is ${mem.cwd}. If only some, ask which other project folders to turn on.`,
+    `2. Should this project have a pal of its own? Species: ${SPECIES.map(one => one.id).join(', ')}. Hatched so far: ${
+      SPECIES.flatMap(one => {
+        const pal = mem.roster[one.id]
+
+        return pal === undefined ? [] : [`${pal.name} the ${one.id}`]
+      }).join(', ') || 'nobody yet'
+    }.`,
+    '3. How often should a pal wake up or drop by on its own: off, rare (every 15 to 30 minutes) or often (every 4 to 8)?',
+    `4. Sounds on or off? If on: recorded animal voices (${RECORDED.join(' and ')} so far, the rest chirp) or the made chirps?`,
+    '',
+    `Now: scope ${mem.scope}; ${whereLine()}; visits ${mem.visits}; sounds ${mem.hasSound ? 'on' : 'off'}, pack ${mem.pack}.`,
+  ].join('\n')
+
+/** Applies what the model gathered at setup; resolves to what changed, in lines. */
+async function configure(
+  $: EngineInterface,
+  input: Record<string, unknown>,
+): Promise<string[]> {
+  const done: string[] = []
+  const now = await $.clock.now()
+  const house = (path: string, on: unknown, pal: unknown): void => {
+    const home: Home = { ...(mem.homes[path] ?? {}) }
+
+    if (typeof on === 'boolean') {
+      home.isOn = on
+      done.push(`${placeName(path)}: pals ${on ? 'come out' : 'stay away'}`)
+    }
+
+    if (pal === 'shared') {
+      delete home.pal
+      done.push(`${placeName(path)}: the shared pal`)
+    } else if (isSpecies(pal)) {
+      mem.roster[pal] ??= hatchling(speciesOf(pal), now)
+      home.pal = pal
+      done.push(`${placeName(path)}: ${mem.roster[pal]?.name ?? pal} the ${pal} is its own pal`)
+    }
+
+    if (home.isOn === undefined && home.pal === undefined) {
+      delete mem.homes[path]
+    } else {
+      mem.homes[path] = home
+    }
+  }
+
+  if (isScope(input.scope)) {
+    mem.scope = input.scope
+    await $.store.set('scope', mem.scope)
+    done.push(input.scope === 'all' ? 'Pals come out in every project' : 'Pals come out only in chosen projects')
+  }
+
+  if (input.here === 'on' || input.here === 'off' || input.pal_here !== undefined) {
+    house(mem.cwd, input.here === undefined ? undefined : input.here === 'on', input.pal_here)
+  }
+
+  if (Array.isArray(input.projects)) {
+    for (const one of input.projects) {
+      if (isRecord(one) && typeof one.path === 'string' && one.path.startsWith('/')) {
+        house(one.path.replace(/\/+$/, '') || '/', one.on, one.pal)
+      }
+    }
+  }
+
+  if (isVisits(input.visits)) {
+    mem.visits = input.visits
+    await $.store.set('visits', mem.visits)
+    done.push(`Visits: ${mem.visits}`)
+  }
+
+  if (input.sound === 'on' || input.sound === 'off') {
+    mem.hasSound = input.sound === 'on'
+    await $.store.set('sound', mem.hasSound)
+    done.push(`Sounds: ${input.sound}`)
+  }
+
+  if (isPack(input.pack)) {
+    mem.pack = input.pack
+    await $.store.set('pack', mem.pack)
+    done.push(`Voices: ${voices()}`)
+  }
+
+  resolve()
+  await keep($)
+  await arrive($)
+  await plan($)
+
+  return done
 }
 
 function card(pal: Shown): string {
@@ -482,7 +766,9 @@ function card(pal: Shown): string {
     `Times petted: ${mem.stats.pets}`,
     `Friend out with them: ${companion()?.name ?? 'nobody yet (/pal friend <species>)'}`,
     `While Claude works: ${mem.action}`,
-    `Sounds: ${mem.hasSound ? 'on' : 'off'}`,
+    `Sounds: ${mem.hasSound ? `on, ${voices()}` : 'off'}`,
+    `Visits: ${mem.visits}`,
+    `${whereLine()}${mem.scope === 'chosen' ? ' · only chosen projects have pals' : ''}`,
     ...(others.length > 0 ? [`Also in your roster: ${others.join(', ')}`] : []),
     '',
     USAGE,
@@ -518,19 +804,80 @@ function levelLine(pal: Pal, level: number): string {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    mem.cwd = e.cwd
     await load($)
+    resolve()
 
     await $.command.register({
       name: 'pal',
       description: hasPal()
         ? `Visit ${current().name}, your pal`
         : 'Hatch your pal',
-      argumentHint: '[pet | list | home | choose | friend | action | hatch | place | name | sound | mute]',
+      argumentHint: '[pet | list | home | setup | choose | friend | action | hatch | place | name | here | scope | visits | sound | mute]',
     })
+
+    // The session goes on without the tool where it cannot be declared.
+    await $.tool
+      .register({
+        name: 'configure',
+        description:
+          'Sets up the claudePanions pals after asking the person: where they come out, a project\'s own pal, how often they visit, and their sounds. Leave out what the person did not decide.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            scope: {
+              enum: ['all', 'chosen'],
+              description: 'Pals in every project, or only in projects turned on.',
+            },
+            here: { enum: ['on', 'off'], description: 'Pals in this project.' },
+            pal_here: {
+              type: 'string',
+              description: `This project's own pal: one of ${SPECIES.map(one => one.id).join(', ')}, or "shared" for the pal used everywhere.`,
+            },
+            projects: {
+              type: 'array',
+              description: 'Other project folders, by absolute path.',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  on: { type: 'boolean' },
+                  pal: { type: 'string' },
+                },
+                required: ['path'],
+              },
+            },
+            visits: { enum: ['off', 'rare', 'often'] },
+            sound: { enum: ['on', 'off'] },
+            pack: {
+              enum: ['real', 'synth'],
+              description: 'Recorded animal voices, or the made chirps.',
+            },
+          },
+        },
+      })
+      .catch(() => undefined)
+
     await show($)
     await begin($, 'play')
+    await plan($)
 
     return next(e)
+  })
+
+  // The engine's tool names are the ones it knew when the types were written;
+  // this one is declared above, at session.start.
+  on('tool.run', { tool: TOOL as never }, async ($, e) => {
+    await load($)
+
+    const done = await configure($, e as unknown as Record<string, unknown>)
+
+    return {
+      result:
+        done.length === 0
+          ? 'Nothing was changed: no setting given was one the pals know.'
+          : done.join('\n'),
+    }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -538,6 +885,7 @@ export const register: Register = on => {
     try {
       await load($)
       mem.hasStumbled = false
+      mem.isWorking = true
       await begin($, 'work')
     } catch {
       halt()
@@ -553,6 +901,11 @@ export const register: Register = on => {
     try {
       const outcome: Outcome =
         ran.deny !== undefined ? 'denied' : ran.isError === true ? 'error' : 'ok'
+
+      // Where pals stay away, nobody is watching.
+      if (isAway()) {
+        return ran
+      }
 
       mem.stats.tools += 1
       mem.turnTools += 1
@@ -585,8 +938,9 @@ export const register: Register = on => {
     }
 
     await load($)
+    mem.isWorking = false
 
-    if (!hasPal()) {
+    if (!hasPal() || isAway()) {
       return next(e)
     }
 
@@ -658,7 +1012,7 @@ export const register: Register = on => {
       const now = await $.clock.now()
 
       mem.roster[species.id] = hatchling(species, now, isLucky(now))
-      mem.active = species.id
+      putOut(species.id)
       await keep($)
       await show($)
       await begin($, 'play')
@@ -692,9 +1046,143 @@ export const register: Register = on => {
       }
     }
 
+    if (verb === 'sound' && rest[0] === 'pack') {
+      const pack = rest[1]
+
+      if (!isPack(pack)) {
+        return { text: 'Usage: /pal sound pack real|synth' }
+      }
+
+      mem.pack = pack
+      await $.store.set('pack', pack)
+      chirp($, pal.species)
+
+      return {
+        text:
+          pack === 'real'
+            ? `Recorded voices for: ${RECORDED.join(', ')}. Everyone else keeps their chirp.${mem.hasSound ? '' : ' Sounds are off: /pal sound on to hear them.'}`
+            : 'Back to the made chirps.',
+      }
+    }
+
+    if (verb === 'setup') {
+      const text = setupPrompt()
+
+      // A prompt cannot be sent from inside the command that asks for it: it
+      // goes a moment later, as a turn of its own.
+      $.clock.after(SETUP_MS, () => {
+        void $.prompt.submit({ text, asUser: true }).catch(() => undefined)
+      })
+
+      return { text: 'Setting up: Claude will ask you a few questions about your pals.' }
+    }
+
+    if (verb === 'here') {
+      const name = placeName(mem.cwd)
+
+      if (word === '') {
+        return { text: `${whereLine()}\nUsage: /pal here on|off|<species>|shared` }
+      }
+
+      if (word === 'on' || word === 'off') {
+        mem.homes[mem.cwd] = { ...here(), isOn: word === 'on' }
+        await keep($)
+        await arrive($)
+
+        return {
+          text:
+            word === 'on'
+              ? `${pal.name} will come out in ${name}.`
+              : `Pals will stay away from ${name}. /pal here on brings them back.`,
+        }
+      }
+
+      if (word === 'shared') {
+        const { isOn } = here()
+
+        if (isOn === undefined) {
+          delete mem.homes[mem.cwd]
+        } else {
+          mem.homes[mem.cwd] = { isOn }
+        }
+
+        resolve()
+        await keep($)
+        await arrive($)
+
+        return { text: `${name} is back to the shared pal, ${current().name}.` }
+      }
+
+      if (!isSpecies(word)) {
+        return {
+          text: `Usage: /pal here on|off|<species>|shared, the species one of: ${SPECIES.map(one => one.id).join(', ')}`,
+        }
+      }
+
+      const isNew = mem.roster[word] === undefined
+
+      if (isNew) {
+        mem.roster[word] = hatchling(speciesOf(word), await $.clock.now())
+      }
+
+      mem.homes[mem.cwd] = { ...here(), pal: word }
+      resolve()
+      await keep($)
+      await arrive($)
+
+      return {
+        text: `${current().name} the ${word} ${isNew ? 'hatches and ' : ''}is now the pal of ${name}. Other projects keep ${mem.roster[mem.base]?.name ?? 'theirs'}.`,
+      }
+    }
+
+    if (verb === 'scope') {
+      if (!isScope(word)) {
+        return { text: 'Usage: /pal scope all|chosen' }
+      }
+
+      mem.scope = word
+      await $.store.set('scope', word)
+      await arrive($)
+
+      return {
+        text:
+          word === 'all'
+            ? 'Pals come out in every project, except any turned off with /pal here off.'
+            : `Pals now come out only in projects turned on with /pal here on. ${whereLine()}.`,
+      }
+    }
+
+    if (verb === 'visits') {
+      if (!isVisits(word)) {
+        return { text: 'Usage: /pal visits off|rare|often' }
+      }
+
+      mem.visits = word
+      await $.store.set('visits', word)
+      await plan($)
+
+      return {
+        text: {
+          off: 'Pals will stay asleep until something happens.',
+          rare: 'Now and then, every 15 to 30 minutes, someone will wake up or drop by.',
+          often: 'Every 4 to 8 minutes, someone will wake up or drop by.',
+        }[word],
+      }
+    }
+
+    if (verb === 'visit') {
+      const line = await visit($)
+
+      return {
+        text:
+          line ??
+          'Nobody can visit just now: pals visit the band above the prompt, between turns, where they are out.',
+      }
+    }
+
     if (verb === 'sound') {
       if (word !== 'on' && word !== 'off') {
-        return { text: 'Usage: /pal sound on|off' }
+        return { text: 'Usage: /pal sound on|off, or /pal sound pack real|synth' }
       }
 
       mem.hasSound = word === 'on'
@@ -808,7 +1296,7 @@ export const register: Register = on => {
 
       // Choosing the friend swaps the two.
       mem.friend = mem.friend === word ? pal.species : mem.friend
-      mem.active = word
+      putOut(word)
       await keep($)
       await show($)
       await begin($, 'play')
@@ -903,7 +1391,7 @@ export const register: Register = on => {
       const now = await $.clock.now()
 
       mem.roster[species.id] = hatchling(species, now, isLucky(now))
-      mem.active = species.id
+      putOut(species.id)
       await keep($)
       await show($)
       await begin($, 'play')
@@ -1008,14 +1496,33 @@ export const register: Register = on => {
       )
     }
 
-    const hasNames = names.length <= room
+    // Someone dropping by walks a strip of their own, past the others; the
+    // names give way to it where there is not room for both.
+    const visitor =
+      now.guest === null || isRace
+        ? undefined
+        : seen.roster.find(pal => pal.species === now.guest?.who)
+    const guestKind = visitor === undefined ? undefined : speciesOf(visitor.species)
+    const guestArt =
+      visitor === undefined || guestKind === undefined
+        ? []
+        : isBig
+          ? dressed(guestKind, visitor.level, isBeat ? 'a' : 'b', hatRows === 1)
+          : [guestKind.left[isBeat ? 0 : 1]]
+    const guestWidth = guestArt[0]?.length ?? 0
+    const hasNames = names.length <= room - (visitor === undefined ? 0 : ZONE)
+    const free = room - (hasNames ? names.length : short.length)
+    const guestX =
+      now.guest === null || visitor === undefined || free < ZONE
+        ? null
+        : dropIn(now.tick - now.guest.since, VISIT_TICKS, ZONE - guestWidth)
     const rows = Array.from({ length: isBig ? TALL + hatRows : 1 }, (_, r) => r)
     const top = hatRows
     const middle = hatRows + Math.floor((rows.length - hatRows) / 2)
     const ground = rows.length - 1
     // What is said beside the field: a pal's reaction to a tool call on the
     // top row, the action's own news on the middle one, where there is room.
-    const spare = room - (hasNames ? names.length : short.length)
+    const spare = free - (guestX === null ? 0 : ZONE)
     const reactor = now.react === null ? undefined : out[now.react.who]
     // With two out the reaction names whose it is, where that fits too.
     const reaction =
@@ -1142,6 +1649,22 @@ export const register: Register = on => {
                 <Text dimColor>│</Text>
               </Box>
             ))}
+            {guestX !== null && visitor !== undefined && guestKind !== undefined && (
+              <Box width={ZONE}>
+                <Box
+                  marginLeft={
+                    guestX +
+                    (guestArt[r] ?? '').length -
+                    (guestArt[r] ?? '').trimStart().length
+                  }
+                >
+                  <Text color={visitor.isShiny ? guestKind.shine : guestKind.color}>
+                    {inked(guestArt[r] ?? '')}
+                  </Text>
+                </Box>
+                {r === top && guestX <= 2 && <Text dimColor> 👋</Text>}
+              </Box>
+            )}
             <Text dimColor>{aside(r) === '' ? ' ' : aside(r)}</Text>
           </Box>
         ))}

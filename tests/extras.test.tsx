@@ -11,7 +11,7 @@ test('sounds are off until asked for, and then one chirp ends each turn', async 
   expect(world.played).toEqual([])
   expect((await $.command.run(run(''))).text).toContain('Sounds: off')
 
-  expect((await $.command.run(run('sound loud'))).text).toBe('Usage: /pal sound on|off')
+  expect((await $.command.run(run('sound loud'))).text).toBe('Usage: /pal sound on|off, or /pal sound pack real|synth')
   expect(world.stored.sound).toBeUndefined()
 
   // Turning them on plays the pal's chirp once, so the person hears what they chose.

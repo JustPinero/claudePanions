@@ -47,6 +47,10 @@ export type World = {
   canPlay: boolean
   /** False, and a pane finds no room. */
   hasRoom: boolean
+  /** The prompts submitted, a plugin's own among them. */
+  prompts: string[]
+  /** The names of the tools declared. */
+  tools: string[]
 }
 
 export const PANE = {
@@ -81,6 +85,8 @@ export const engine = (
     opened: [],
     canPlay: true,
     hasRoom: true,
+    prompts: [],
+    tools: [],
   }
 
   on('store.get', (_, e) => ({ value: world.stored[e.key] }))
@@ -113,7 +119,16 @@ export const engine = (
     return { value: undefined }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.register', (_, e) => {
+    world.tools.push(e.name)
+
+    return { value: { tool: `mcp__claudepanions__${e.name}` } }
+  })
+  on('prompt.submit', (_, e) => {
+    world.prompts.push(e.text)
+
+    return { text: e.text }
+  })
   on('turn.complete', (_, e) => ({ text: e.answer }))
 
   return world
@@ -146,4 +161,16 @@ export const TWO = {
   },
   active: 'snail',
   friend: 'cat',
+}
+
+/** A session in a project folder of its own. */
+export const at = (cwd: string) => ({ ...START, cwd })
+
+/** A roster of three, two of them out: the owl is at home. */
+export const THREE = {
+  ...TWO,
+  roster: {
+    ...TWO.roster,
+    owl: { name: 'Hoot', species: 'owl', personality: 'Wise.', hatchedAt: 3 },
+  },
 }

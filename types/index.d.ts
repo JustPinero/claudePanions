@@ -38,6 +38,9 @@ export type Actor = { x: number; dir: 1 | -1; ball: number }
 /** What a pal makes of a tool call, shown beside it for a moment. */
 export type Reaction = { who: number; text: string }
 
+/** A pal not out, paying a visit. */
+export type Guest = { who: string; since: number }
+
 /** The play field, one step of which a timer takes at a time. */
 export type Scene = {
   mode: 'work' | 'play' | 'sleep'
@@ -53,6 +56,8 @@ export type Scene = {
   /** The remark under the field, speaker's name included. */
   line: string | null
   react: Reaction | null
+  /** Someone from the roster dropping by: who, and the tick they came at. */
+  guest: Guest | null
 }
 
 declare module 'claude-code' {
