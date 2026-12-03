@@ -4,7 +4,7 @@ Pals for Claude Code: small creatures that live above your prompt and keep you c
 
 Claude Code once shipped a little terminal pet. It was retired, and it was missed, so claudePanions is a new project in that spirit. It is built from scratch as a Claude Code mod, with its own species, its own art and its own ideas: a roster you collect, two pals out at once, and things for them to do.
 
-![Pals pacing, racing, singing, fetching, hiding and growing up](docs/demo.gif)
+![Pals pacing, racing, singing, fetching, hiding, bringing back a keepsake, being visited and growing up](docs/demo.gif)
 
 The picture is drawn by `scripts/demo.ts` from the mod's own simulation and art. It is not a recording of a terminal, where the pals also have their emoji and their own colours.
 
